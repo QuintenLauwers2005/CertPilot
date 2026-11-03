@@ -1,0 +1,7 @@
+*.log
+*.pfx
+*.key
+*.pem
+CertPilot/Config/CertPilot.psd1
+coverage.xml
+testResults.xml
