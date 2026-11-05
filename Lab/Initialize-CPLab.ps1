@@ -1,0 +1,256 @@
+#Requires -Version 5.1
+#Requires -RunAsAdministrator
+
+<#
+.SYNOPSIS
+    Bouwt de CertPilot-testomgeving op in IIS.
+
+.DESCRIPTION
+    Maakt 15 IIS-testsites aan, verdeeld over alle vervalstatussen: 3 vervallen,
+    3 kritiek, 4 waarschuwing en 5 OK. Elke site krijgt een eigen sitemap, een
+    self-signed certificaat in LocalMachine\My en een HTTPS-binding met SNI.
+
+    Sites die al bestaan worden overgeslagen, dus het script kan veilig opnieuw
+    worden uitgevoerd. Mislukt een site, dan wordt het certificaat van die poging
+    weer verwijderd. Op het einde toont het een samenvatting en de regels voor
+    het hosts-bestand van je pc. Het script is bedoeld voor WEB1 in het labo en
+    vereist adminrechten voor IIS en de certificaatstore.
+
+.PARAMETER Reset
+    Verwijdert eerst de testsites, de certificaten waarvan de FriendlyName begint
+    met CertPilot-Lab- en de sitemappen, en bouwt daarna alles opnieuw op.
+
+.PARAMETER DomainSuffix
+    Domein dat achter de sitenaam komt om de hostnaam te vormen.
+    Standaard: certpilot.local.
+
+.PARAMETER SitesRoot
+    Map waarin de sitemappen worden aangemaakt.
+    Standaard: C:\inetpub\sites.
+
+.PARAMETER WebServerIP
+    Labo-adres van WEB1, gebruikt in de regels voor het hosts-bestand.
+    Zonder deze parameter staat er een tijdelijke tekst die je zelf vervangt.
+
+.EXAMPLE
+    .\Initialize-CPLab.ps1
+
+    Maakt de testsites aan die nog niet bestaan.
+
+.EXAMPLE
+    .\Initialize-CPLab.ps1 -Reset -WhatIf
+
+    Toont wat er verwijderd en aangemaakt zou worden, zonder iets te wijzigen.
+
+.EXAMPLE
+    .\Initialize-CPLab.ps1 -WebServerIP 192.0.2.20 -Verbose
+
+    Maakt de testsites aan, toont details en vult het adres in de hosts-regels in.
+
+.EXAMPLE
+    .\Initialize-CPLab.ps1 -InformationAction SilentlyContinue | Where-Object Result -eq 'Mislukt'
+
+    Verbergt de meldingen en toont alleen de sites die mislukt zijn.
+
+.OUTPUTS
+    PSCustomObject per site, met de eigenschappen Name, HostName, Result en Error.
+    Result is Aangemaakt, Overgeslagen, Mislukt of Gesimuleerd. Meldingen gaan via
+    de information stream en komen dus niet in de pipeline terecht.
+
+.NOTES
+    Het labo veroudert. De vervaldatums zijn relatief ten opzichte van het moment
+    waarop de certificaten zijn aangemaakt, dus na twee dagen is kritiek-01 vervallen.
+    Voer -Reset uit voor je het project demonstreert of testresultaten vergelijkt.
+#>
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [switch]$Reset,
+
+    [ValidateNotNullOrEmpty()]
+    [string]$DomainSuffix = 'certpilot.local',
+
+    [ValidateNotNullOrEmpty()]
+    [string]$SitesRoot = 'C:\inetpub\sites',
+
+    [ipaddress]$WebServerIP
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Meldingen standaard tonen, tenzij de gebruiker zelf -InformationAction meegeeft.
+if (-not $PSBoundParameters.ContainsKey('InformationAction')) {
+    $InformationPreference = 'Continue'
+}
+
+$friendlyNamePrefix = 'CertPilot-Lab-'
+$certStorePath = 'Cert:\LocalMachine\My'
+
+# Geen exacte drempelwaarden (7 of 30): die schuiven meteen naar een andere status
+# omdat de resterende tijd vanaf het aanmaken afneemt.
+$sites = @(
+    @{ Name = 'vervallen-01';    DaysUntilExpiry = -30 }
+    @{ Name = 'vervallen-02';    DaysUntilExpiry = -5 }
+    @{ Name = 'vervallen-03';    DaysUntilExpiry = -90 }
+    @{ Name = 'kritiek-01';      DaysUntilExpiry = 2 }
+    @{ Name = 'kritiek-02';      DaysUntilExpiry = 4 }
+    @{ Name = 'kritiek-03';      DaysUntilExpiry = 6 }
+    @{ Name = 'waarschuwing-01'; DaysUntilExpiry = 8 }
+    @{ Name = 'waarschuwing-02'; DaysUntilExpiry = 14 }
+    @{ Name = 'waarschuwing-03'; DaysUntilExpiry = 21 }
+    @{ Name = 'waarschuwing-04'; DaysUntilExpiry = 28 }
+    @{ Name = 'ok-01';           DaysUntilExpiry = 35 }
+    @{ Name = 'ok-02';           DaysUntilExpiry = 60 }
+    @{ Name = 'ok-03';           DaysUntilExpiry = 90 }
+    @{ Name = 'ok-04';           DaysUntilExpiry = 180 }
+    @{ Name = 'ok-05';           DaysUntilExpiry = 365 }
+)
+
+if (-not (Get-Service -Name 'W3SVC' -ErrorAction SilentlyContinue)) {
+    throw 'IIS is niet geinstalleerd op deze machine. Installeer het met: Install-WindowsFeature Web-Server -IncludeManagementTools'
+}
+if (-not (Get-Module -ListAvailable -Name 'IISAdministration')) {
+    throw 'De module IISAdministration is niet beschikbaar op deze machine.'
+}
+Import-Module -Name 'IISAdministration'
+
+# IISAdministration onthoudt zijn toestand per sessie. Zonder reset kan een tweede
+# uitvoering in hetzelfde venster verouderde gegevens over de sites zien.
+Reset-IISServerManager -Confirm:$false -WhatIf:$false
+
+if ($Reset) {
+    $installedSiteNames = @(Get-IISSite | ForEach-Object { $_.Name })
+    foreach ($site in $sites) {
+        if (($site.Name -in $installedSiteNames) -and
+            $PSCmdlet.ShouldProcess($site.Name, 'IIS-site verwijderen')) {
+            Remove-IISSite -Name $site.Name -Confirm:$false
+            Write-Verbose ('IIS-site {0} is verwijderd.' -f $site.Name)
+        }
+    }
+
+    $labCertificates = @(
+        Get-ChildItem -Path $certStorePath |
+            Where-Object { $_.FriendlyName -like ('{0}*' -f $friendlyNamePrefix) }
+    )
+    foreach ($certificate in $labCertificates) {
+        if ($PSCmdlet.ShouldProcess($certificate.FriendlyName, 'Certificaat verwijderen')) {
+            Remove-Item -LiteralPath $certificate.PSPath -DeleteKey
+            Write-Verbose ('Certificaat {0} is verwijderd.' -f $certificate.Thumbprint)
+        }
+    }
+
+    foreach ($site in $sites) {
+        $sitePath = Join-Path -Path $SitesRoot -ChildPath $site.Name
+        if ((Test-Path -LiteralPath $sitePath) -and
+            $PSCmdlet.ShouldProcess($sitePath, 'Sitemap verwijderen')) {
+            Remove-Item -LiteralPath $sitePath -Recurse -Force
+            Write-Verbose ('Sitemap {0} is verwijderd.' -f $sitePath)
+        }
+    }
+
+    Reset-IISServerManager -Confirm:$false -WhatIf:$false
+}
+
+# Get-IISSite -Name geeft bij een onbestaande site een waarschuwing, dus filteren
+# we op de volledige lijst.
+$existingSiteNames = @(Get-IISSite | ForEach-Object { $_.Name })
+if ($Reset -and $WhatIfPreference) {
+    # Na een echte reset bestaat geen enkele testsite nog.
+    $existingSiteNames = @()
+}
+
+$results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+
+foreach ($site in $sites) {
+    $hostName = '{0}.{1}' -f $site.Name, $DomainSuffix
+    $sitePath = Join-Path -Path $SitesRoot -ChildPath $site.Name
+    $errorMessage = $null
+    $createdCertificate = $null
+
+    try {
+        if ($site.Name -in $existingSiteNames) {
+            $outcome = 'Overgeslagen'
+        }
+        elseif ($PSCmdlet.ShouldProcess($hostName, 'Certificaat, sitemap en IIS-site aanmaken')) {
+            $notAfter = (Get-Date).AddDays($site.DaysUntilExpiry)
+            $notBefore = $notAfter.AddDays(-365)
+
+            $createdCertificate = New-SelfSignedCertificate `
+                -DnsName $hostName `
+                -NotBefore $notBefore `
+                -NotAfter $notAfter `
+                -FriendlyName ('{0}{1}' -f $friendlyNamePrefix, $site.Name) `
+                -CertStoreLocation $certStorePath
+            Write-Verbose ('Certificaat {0} is geldig tot {1}.' -f $createdCertificate.Thumbprint, $notAfter)
+
+            New-Item -Path $sitePath -ItemType Directory -Force | Out-Null
+            $indexPath = Join-Path -Path $sitePath -ChildPath 'index.html'
+            Set-Content -Path $indexPath -Value ('<h1>{0}</h1>' -f $hostName) -Encoding UTF8
+            Write-Verbose ('Sitemap {0} is klaar.' -f $sitePath)
+
+            New-IISSite `
+                -Name $site.Name `
+                -PhysicalPath $sitePath `
+                -BindingInformation ('*:443:{0}' -f $hostName) `
+                -Protocol https `
+                -CertificateThumbPrint $createdCertificate.Thumbprint `
+                -CertStoreLocation $certStorePath `
+                -SslFlag Sni | Out-Null
+
+            $outcome = 'Aangemaakt'
+        }
+        else {
+            $outcome = 'Gesimuleerd'
+        }
+    }
+    catch {
+        $outcome = 'Mislukt'
+        $errorMessage = $_.Exception.Message
+
+        # Zonder opruimen krijgt elke nieuwe poging er een wees-certificaat bij.
+        if ($createdCertificate) {
+            $orphanPath = Join-Path -Path $certStorePath -ChildPath $createdCertificate.Thumbprint
+            try {
+                Remove-Item -LiteralPath $orphanPath -DeleteKey -Confirm:$false
+                Write-Verbose ('Certificaat {0} van de mislukte poging is verwijderd.' -f $createdCertificate.Thumbprint)
+            }
+            catch {
+                $errorMessage = '{0} Certificaat {1} kon niet verwijderd worden: {2}' -f $errorMessage, $createdCertificate.Thumbprint, $_.Exception.Message
+            }
+        }
+    }
+
+    if ($errorMessage) {
+        Write-Information ('{0}: {1} ({2})' -f $outcome, $hostName, $errorMessage)
+    }
+    else {
+        Write-Information ('{0}: {1}' -f $outcome, $hostName)
+    }
+
+    $results.Add([PSCustomObject]@{
+            Name     = $site.Name
+            HostName = $hostName
+            Result   = $outcome
+            Error    = $errorMessage
+        })
+}
+
+Write-Information ''
+Write-Information 'Samenvatting'
+$summaryLabels = @('Aangemaakt', 'Overgeslagen', 'Mislukt')
+if ($WhatIfPreference) {
+    $summaryLabels += 'Gesimuleerd'
+}
+foreach ($label in $summaryLabels) {
+    $count = @($results | Where-Object { $_.Result -eq $label }).Count
+    Write-Information ('  {0}: {1}' -f $label, $count)
+}
+
+$hostsAddress = if ($WebServerIP) { $WebServerIP.ToString() } else { '<IP-van-WEB1>' }
+Write-Information ''
+Write-Information 'Regels voor het hosts-bestand van je pc:'
+foreach ($result in $results) {
+    Write-Information ('{0} {1}' -f $hostsAddress, $result.HostName)
+}
+Write-Information ''
+
+$results

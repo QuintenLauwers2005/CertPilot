@@ -11,10 +11,12 @@ jobs:
         run: |
           Install-Module Pester -MinimumVersion 5.0 -Force -SkipPublisherCheck -Scope CurrentUser
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          Invoke-ScriptAnalyzer -Path ./CertPilot -Recurse -EnableExit
+          $analysis = './CertPilot', './Lab' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse }
+          $analysis | Format-Table -AutoSize
           $config = New-PesterConfiguration
           $config.Run.Path = './Tests'
           $config.Run.Exit = $true
           $config.CodeCoverage.Enabled = $true
           $config.CodeCoverage.Path = './CertPilot'
           Invoke-Pester -Configuration $config
+          if ($analysis) { throw "PSScriptAnalyzer vond $(@($analysis).Count) probleem/problemen." }
