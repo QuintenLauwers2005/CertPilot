@@ -176,5 +176,65 @@
 - **Niet overgenomen of nog niet beslist:**
   - De resultaatobjecten compacter tonen als tabel. [beslissen]
   - Bij `-Reset` eerst de sitemappen en pas daarna de certificaten verwijderen, met een `try/catch` per onderdeel, zodat een map in gebruik niet alles halverwege stopt. [beslissen]
-  - In CertPilot met UTC-tijden rekenen, omdat de zomer- en wintertijd anders een uur verschil geeft. [beslissen]
+  - In CertPilot met UTC-tijden rekenen, omdat de zomer- en wintertijd anders een uur verschil geeft. Toegepast in `Join-CPCertificateBinding` voor `DaysRemaining`. [bevestigen dat je dit wilt houden]
 - **Bron:** Claude Code.
+
+## Get-CPCertificateInventory (MVP-punt 2)
+
+### Opbouw in kleine delen
+
+- **Datum:** 6 november 2026
+- **Wat ik deed:** Ik liet de inventaris in vier delen bouwen, elk met een eigen testbestand:
+  - `Write-CPLog` schrijft tijdstip, niveau en boodschap naar `CertPilot\logs\certpilot-<datum>.log`.
+  - `Get-CPRemoteCertificateData` bevraagt alle servers in één `Invoke-Command`, dus parallel.
+  - `Join-CPCertificateBinding` koppelt certificaten en IIS-bindings op server en thumbprint.
+  - `Get-CPCertificateInventory` is de publieke functie, en de enige die de module exporteert.
+- **Bron:** Opdracht MVP-punt 2, Claude Code.
+
+### Testresultaten
+
+- **Datum:** 6 november 2026
+- **Wat ik deed:** Ik testte op drie niveaus: unit-tests met Pester, een simulatie in Windows PowerShell 5.1, en een echte uitvoering tegen WEB1 vanaf mijn pc.
+
+**Unit-tests (Pester 5.7.1)**
+
+| Testbestand | Aantal tests | Resultaat |
+|-------------|--------------|-----------|
+| `Write-CPLog.Tests.ps1` | 7 | Geslaagd |
+| `Get-CPRemoteCertificateData.Tests.ps1` | 8 | Geslaagd |
+| `Join-CPCertificateBinding.Tests.ps1` | 14 | Geslaagd |
+| `Get-CPCertificateInventory.Tests.ps1` | 8 | Geslaagd |
+| `Get-CPExpiryStatus.Tests.ps1` | 9 | Geslaagd |
+| **Totaal** | **46** | **0 mislukt, codedekking 83,7%** |
+
+PSScriptAnalyzer gaf 0 bevindingen in `./CertPilot` en `./Lab`.
+
+**Simulatie in Windows PowerShell 5.1**
+
+Mijn pc heeft geen certificaten in `LocalMachine\My` en geen IIS. Daarom draaide het scriptblock lokaal in PowerShell 5.1, met certificaten uit de `Root`-store en nagebootste IIS-sites. De uitvoer ging met dezelfde serialisatiediepte als remoting door de echte module in PowerShell 7.
+
+| Server | Situatie | Resultaat |
+|--------|----------|-----------|
+| WEB1 | IIS met https, http, een IPv6-binding en een binding naar een onbestaand certificaat | Certificaten gekoppeld aan de juiste sites, poorten en hostnamen. Een waarschuwing voor de binding zonder certificaat. |
+| WEB2 | Lezen van IIS faalt | Certificaten wel, plus een waarschuwing |
+| DC1 | Geen IIS | Alleen certificaten, gelogd als Info |
+| OFFLINE | Niet bereikbaar | Gemeld en gelogd, de andere drie gingen door |
+
+**Echte uitvoering tegen WEB1**
+
+| Test | Wat ik testte | Resultaat |
+|------|---------------|-----------|
+| 1 | `Get-CPCertificateInventory -ComputerName 192.168.56.20` | Geslaagd: 15 certificaten gevonden. [aanvullen: had elk labocertificaat de juiste site bij `Sites`, en klopte `DaysRemaining`?] |
+| 2 | WEB1 samen met `192.168.56.99`, een adres zonder server | Geslaagd: WEB1 gaf opnieuw 15 certificaten, `192.168.56.99` werd gemeld en gelogd als mislukt |
+| 3 | Logbestand nakijken | Geslaagd: per uitvoering een regel bij de start en bij het einde, en een `[Warning]`-regel voor `192.168.56.99` |
+
+- **Wat misliep:**
+  - **PowerShell 7.6:** `@()` rond een `List[object]` met `PSCustomObject`-items gaf de fout "Argument types do not match". Daar gebruikt de code nu `.ToArray()`.
+  - **Waarschuwingen:** in een pipeline met `ForEach-Object` kwamen de waarschuwingen van `Join-CPCertificateBinding` niet in `-WarningVariable` terecht. De publieke functie vangt het resultaat nu eerst op en geeft het daarna terug.
+  - **Mocks in Pester:** een testvariabele `$credential` botste met de parameter `$Credential` in het filter van de mock. Standaardwaarden van parameters zijn in zo'n filter ook niet zichtbaar. De tests gebruiken nu `$adminCredential` en `$PesterBoundParameters`.
+  - **Test 2:** `192.168.56.99` faalde al bij WinRM, omdat het adres niet in TrustedHosts staat. De verbinding werd dus geweigerd voor er een netwerkpoging was. Het foutpad werkt, maar een echte time-out van een server die uitstaat is nog niet getest.
+- **Nog niet getest:**
+  - DC1, een server zonder IIS, via echte remoting.
+  - Een account zonder adminrechten, waarbij de bindings niet gelezen kunnen worden.
+  - Certificaten in de store `WebHosting`: die haalt de functie nog niet op.
+- **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.
