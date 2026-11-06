@@ -16,6 +16,10 @@
     het hosts-bestand van je pc. Het script is bedoeld voor WEB1 in het labo en
     vereist adminrechten voor IIS en de certificaatstore.
 
+    De vervaldatums zijn relatief ten opzichte van het moment van uitvoeren, dus
+    het labo veroudert: elke dag schuiven de certificaten een dag op en kunnen ze
+    van status veranderen. Gebruik -Reset voor een demo of een nieuwe testreeks.
+
 .PARAMETER Reset
     Verwijdert eerst de testsites, de certificaten waarvan de FriendlyName begint
     met CertPilot-Lab- en de sitemappen, en bouwt daarna alles opnieuw op.
@@ -25,7 +29,9 @@
     Standaard: certpilot.local.
 
 .PARAMETER SitesRoot
-    Map waarin de sitemappen worden aangemaakt.
+    Map waarin de sitemappen worden aangemaakt. Moet een volledig lokaal pad zijn
+    op een bestaand station, en mag geen stationsroot of bestand zijn. Een ongeldig
+    pad wordt geweigerd voor er iets gewijzigd of verwijderd wordt.
     Standaard: C:\inetpub\sites.
 
 .PARAMETER WebServerIP
@@ -69,7 +75,20 @@ param(
     [ValidateNotNullOrEmpty()]
     [string]$DomainSuffix = 'certpilot.local',
 
-    [ValidateNotNullOrEmpty()]
+    # Wordt gecontroleerd bij het binden, dus voor -Reset ook maar iets verwijdert.
+    # De map zelf hoeft nog niet te bestaan: het script maakt ze aan.
+    [ValidateScript({
+            if ($_ -notmatch '^[A-Za-z]:(\\[^\\/:*?"<>|]+)+\\?$' -or $_ -match '\\\.{1,2}(\\|$)') {
+                throw "SitesRoot moet een volledig lokaal pad onder een stationsletter zijn, en niet de root van een station: $_"
+            }
+            if (-not (Test-Path -LiteralPath $_.Substring(0, 3))) {
+                throw "Het station van SitesRoot bestaat niet: $_"
+            }
+            if (Test-Path -LiteralPath $_ -PathType Leaf) {
+                throw "SitesRoot verwijst naar een bestand en niet naar een map: $_"
+            }
+            $true
+        })]
     [string]$SitesRoot = 'C:\inetpub\sites',
 
     [ipaddress]$WebServerIP
@@ -115,14 +134,14 @@ Import-Module -Name 'IISAdministration'
 
 # IISAdministration onthoudt zijn toestand per sessie. Zonder reset kan een tweede
 # uitvoering in hetzelfde venster verouderde gegevens over de sites zien.
-Reset-IISServerManager -Confirm:$false -WhatIf:$false
+Reset-IISServerManager -Confirm:$false -WhatIf:$false | Out-Null
 
 if ($Reset) {
     $installedSiteNames = @(Get-IISSite | ForEach-Object { $_.Name })
     foreach ($site in $sites) {
         if (($site.Name -in $installedSiteNames) -and
             $PSCmdlet.ShouldProcess($site.Name, 'IIS-site verwijderen')) {
-            Remove-IISSite -Name $site.Name -Confirm:$false
+            Remove-IISSite -Name $site.Name -Confirm:$false | Out-Null
             Write-Verbose ('IIS-site {0} is verwijderd.' -f $site.Name)
         }
     }
@@ -147,7 +166,7 @@ if ($Reset) {
         }
     }
 
-    Reset-IISServerManager -Confirm:$false -WhatIf:$false
+    Reset-IISServerManager -Confirm:$false -WhatIf:$false | Out-Null
 }
 
 # Get-IISSite -Name geeft bij een onbestaande site een waarschuwing, dus filteren
@@ -183,6 +202,9 @@ foreach ($site in $sites) {
             Write-Verbose ('Certificaat {0} is geldig tot {1}.' -f $createdCertificate.Thumbprint, $notAfter)
 
             New-Item -Path $sitePath -ItemType Directory -Force | Out-Null
+            if (-not (Test-Path -LiteralPath $sitePath -PathType Container)) {
+                throw ('Sitemap {0} is niet aangemaakt.' -f $sitePath)
+            }
             $indexPath = Join-Path -Path $sitePath -ChildPath 'index.html'
             Set-Content -Path $indexPath -Value ('<h1>{0}</h1>' -f $hostName) -Encoding UTF8
             Write-Verbose ('Sitemap {0} is klaar.' -f $sitePath)

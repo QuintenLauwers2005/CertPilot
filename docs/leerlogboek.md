@@ -55,7 +55,7 @@
 | Machine | NAT-adres | Host-only-adres |
 |---------|-----------|-----------------|
 | DC1 | [invullen] | [invullen] |
-| WEB1 | [invullen] | [invullen] |
+| WEB1 | [invullen] | 192.168.56.20 |
 
 ### Toetsenbord tijdens de installatie
 
@@ -112,3 +112,69 @@
 - **Wat misliep:** [invullen, of "niets"]
 - **Hoe ik het oploste:** [invullen, of "niet van toepassing"]
 - **Bron:** [bron invullen]
+
+## Seed-script Initialize-CPLab.ps1
+
+### Opbouw in stappen
+
+- **Datum:** 5 november 2026
+- **Wat ik deed:** Ik liet het script in stappen opbouwen, zodat ik elk onderdeel apart kon testen: eerst één site zonder lus, daarna 15 sites in een lus met `try/catch` per site, overslaan van bestaande sites, controles vooraf en een samenvatting, en als laatste `-Reset`. Claude Code schreef de code en testte de logica in Windows PowerShell 5.1 met nagebootste IIS-commando's. Op WEB1 testte ik het zelf.
+- **Wat misliep:** Uit feedback bleek dat het script nog vier zwakke punten had. Een site die halverwege mislukte liet een wees-certificaat achter. Meldingen gingen via `Write-Output` mee in de pipeline. In de help stond niet dat het labo veroudert. PSScriptAnalyzer controleerde `./Lab` niet.
+- **Hoe ik het oploste:** De `catch` verwijdert nu het certificaat van de mislukte poging. Meldingen gaan via `Write-Information`, en alleen de resultaatobjecten zijn echte uitvoer. De help vermeldt dat je `-Reset` moet gebruiken voor een demo of een nieuwe testreeks. `./Lab` zit nu in de CI.
+- **Bron:** Feedback op mijn script, Claude Code.
+
+### Test 8: twee echte problemen
+
+- **Datum:** 5 november 2026
+- **Wat ik deed:** Ik probeerde `-Reset` te laten mislukken met een ongeldig `-SitesRoot`, om te zien wat er dan met de sites en certificaten gebeurt. [aanvullen met het exacte commando]
+- **Wat misliep:** Na de test waren al mijn labocertificaten weg. De test bracht twee problemen aan het licht. Ten eerste werd `-SitesRoot` niet vooraf gecontroleerd, waardoor `-Reset` al kon verwijderen voor het script ontdekte dat het pad ongeldig was. Ten tweede waren er de wees-certificaten bij een mislukte site. [aanvullen met wat je zelf zag]
+- **Hoe ik het oploste:** `$SitesRoot` krijgt een `[ValidateScript()]` die een ongeldig pad weigert nog voor het script start. Geweigerd worden een relatief pad, een stationsroot, een netwerkpad, ongeldige tekens, een onbestaand station en een pad naar een bestand. Na `New-Item` controleert `Test-Path` of de map echt bestaat, en anders volgt een duidelijke fout. Bij een mislukte site wordt het certificaat van die poging opgeruimd.
+- **Bron:** Feedback op mijn script, Claude Code.
+
+### Testresultaten op WEB1
+
+- **Datum:** 5 november 2026
+- **Wat ik deed:** Ik voerde de testchecklist uit op WEB1 via `Invoke-Command` vanaf mijn pc, en telde na elke test de certificaten.
+
+| Test | Wat ik testte | Resultaat |
+|------|---------------|-----------|
+| 2 tot 5 | Idempotentie en reset: opnieuw uitvoeren, `-Reset -WhatIf`, `-Reset` | Geslaagd: telkens 15 certificaten, geen dubbele |
+| 6 | Statussen met `Get-CPExpiryStatus` | Geslaagd: elke status past bij de naam (3 vervallen, 3 kritiek, 4 waarschuwing, 5 OK) |
+| 7 | Twee sites openen in de browser: [welke sites] | Geslaagd: telkens een certificaatwaarschuwing, wat verwacht is omdat de certificaten self-signed zijn. [aanvullen: welke foutcode per site, of je na doorklikken de juiste kop zag, en of naam en vervaldatum van het certificaat klopten] |
+| 8a | `-Reset -SitesRoot 'Q:\bestaatniet'` | Geslaagd: geweigerd voor er iets verwijderd werd, met een duidelijke foutmelding |
+| 8b | `-Reset` met een `-SitesRoot` dat naar een bestand wijst | Geslaagd: geweigerd bij de validatie, er werd niets verwijderd |
+| Opruimen | `-Reset` na de tests | Geslaagd: 15 aangemaakt, 15 certificaten |
+| 9 | PSScriptAnalyzer | Eerst mislukt: de module ontbrak in mijn terminal. Daarna geslaagd: 0 bevindingen in `./Lab` en `./CertPilot` |
+
+- **Wat misliep:**
+  - **Test 6:** `waarschuwing-01` werd aangemaakt met 8 dagen, maar toonde er 7. `[math]::Floor` rondt naar beneden af, en er waren al enkele minuten verstreken. Daarom gebruikte ik bewust geen waarden die precies op een drempel liggen.
+  - **Test 8b:** deze test was bedoeld om een site te laten mislukken en de opruimcode in de `catch` te testen. Nu de validatie het pad meteen weigert, bereikt het script de `catch` niet meer. Test 8b is sindsdien een validatietest geworden. De opruimcode is daardoor alleen getest in de simulatie van Claude Code met nagebootste IIS-commando's, waar 0 certificaten achterbleven. Op WEB1 is ze nog niet getest.
+  - **Test 9:** `Invoke-ScriptAnalyzer` werd niet gevonden. Elke PowerShell-versie heeft haar eigen modules, dus de module moet in PowerShell 7 staan, de versie die de terminal van VS Code gebruikt.
+- **Hoe ik het oploste:**
+  - **Labo:** de help vermeldt nu dat de vervaldatums relatief zijn en dat je `-Reset` gebruikt voor een demo of een nieuwe testreeks.
+  - **Test 9:** PSScriptAnalyzer 1.25.0 staat nu in PowerShell 7, en de analyse gaf 0 bevindingen.
+- **Bron:** Mijn eigen testuitvoer, feedback op mijn tests.
+
+### ./Lab in de CI-pipeline
+
+- **Datum:** 6 november 2026
+- **Wat ik deed:** Ik zorgde dat PSScriptAnalyzer ook `./Lab` controleert.
+- **Wat misliep:** De feedback stelde voor om een tweede regel `Invoke-ScriptAnalyzer -Path ./Lab -Recurse -EnableExit` toe te voegen. Een test toonde dat dan de laatste aanroep de exit code bepaalt. Een probleem in `./CertPilot` gevolgd door een schone `./Lab` gaf exit code 0, dus de check zou groen worden ondanks een probleem.
+- **Hoe ik het oploste:** De workflow verzamelt de bevindingen van beide mappen, laat Pester altijd draaien en faalt op het einde als er bevindingen zijn. Lokaal gaf dat exit code 0 zonder problemen en exit code 1 met een `Write-Host` in `./Lab`.
+- **Bron:** Feedback, Claude Code, eigen test van `-EnableExit`.
+
+### Voorstellen van Claude Code
+
+- **Datum:** 6 november 2026
+- **Overgenomen:**
+  - De parameter `-WebServerIP`, zodat de hosts-regels het juiste adres krijgen.
+  - Het resultaat `Gesimuleerd` bij `-WhatIf`.
+  - Geen exacte drempelwaarden (7 of 30 dagen) bij de testsites, omdat die meteen naar een andere status schuiven.
+  - Meldingen standaard zichtbaar, tenzij je zelf `-InformationAction` meegeeft.
+  - De CI-aanpak zonder twee keer `-EnableExit`.
+  - `Reset-IISServerManager`, zodat een tweede uitvoering in hetzelfde venster geen verouderde gegevens ziet.
+- **Niet overgenomen of nog niet beslist:**
+  - De resultaatobjecten compacter tonen als tabel. [beslissen]
+  - Bij `-Reset` eerst de sitemappen en pas daarna de certificaten verwijderen, met een `try/catch` per onderdeel, zodat een map in gebruik niet alles halverwege stopt. [beslissen]
+  - In CertPilot met UTC-tijden rekenen, omdat de zomer- en wintertijd anders een uur verschil geeft. [beslissen]
+- **Bron:** Claude Code.
