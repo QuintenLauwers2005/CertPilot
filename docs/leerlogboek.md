@@ -291,3 +291,36 @@ Get-CPCertificateInventory -ComputerName 192.168.56.20 -Credential $cred |
   - **Dagen en statussen in het rapport:** `vervallen-03` toonde -93 dagen en niet -90, en er waren 4 vervallen certificaten in plaats van 3. Dat is geen fout: het labo is op 5 november aangemaakt en drie dagen ouder geworden. `kritiek-01` (2 dagen) staat nu op -1 en is vervallen. `waarschuwing-01` (8 dagen) staat nu op 5 en is kritiek. Het rapport toont dus correct hoe certificaten van status veranderen naarmate de tijd verstrijkt. Met `-Reset` liggen de waarden weer op 3 Vervallen, 3 Kritiek, 4 Waarschuwing en 5 OK.
 - **Nog niet gedaan:** `Servers` en `LogPath` uit de configuratie worden nog niet gebruikt. `Get-CPCertificateInventory` neemt nog geen servers uit het bestand, en `Write-CPLog` schrijft nog naar zijn vaste map.
 - **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.
+
+## Certificaten vernieuwen (MVP-punten 4 en 5)
+
+### Designkeuze: DNS-01 in plaats van HTTP-01
+
+- **Datum:** 8 november 2026
+- **Wat ik besliste:** CertPilot gebruikt DNS-01 in het MVP. HTTP-01 wordt een extra (E3).
+- **Waarom:** CertPilot draait centraal op mijn pc en spreekt de servers aan via remoting. Bij HTTP-01 moet de CA een bestand ophalen via poort 80 op de server, maar mijn testsites hebben alleen een HTTPS-binding. Ik zou dus op elke server extra bindings en bestanden moeten zetten. Bij DNS-01 maakt CertPilot een TXT-record aan op DC1, de enige DNS-server, en dat werkt voor elke server, ook zonder webserver.
+- **Bron:** Feedback op mijn voorstel. [uitwerken in het designverslag]
+
+### Fase A: step-ca opzetten
+
+- **Datum:** 8 november 2026
+- **Wat ik deed:** Ik startte step-ca als certificaatautoriteit met ACME in een Docker-container op mijn pc, en liet mijn pc en WEB1 het root-certificaat vertrouwen.
+
+| Stap | Wat ik deed | Resultaat |
+|------|-------------|-----------|
+| 1 | `docker version` | Eerst mislukt: alleen de client antwoordde, de engine gaf een fout 500. Na een herstart van Docker Desktop geslaagd. |
+| 2 | Container `certpilot-ca` gestart met een volume, poort 9000, DC1 als DNS-server en een ACME-provisioner | Geslaagd: `Up (healthy)`, de logs tonen `Serving HTTPS on :9000` |
+| 3 | Gegenereerd wachtwoord van de CA opgezocht in `docker logs` | Bewaard buiten de repository |
+| 4a | `root_ca.crt` gekopieerd uit de container en de SHA256-hash vergeleken met de vingerafdruk in de logs | Geslaagd: `0d69a9b4...c86adb`, identiek |
+| 4b | Root-certificaat geimporteerd in `Cert:\CurrentUser\Root` op mijn pc | Geslaagd, na een beveiligingswaarschuwing van Windows |
+| 4c | Root-certificaat gekopieerd naar WEB1 en geimporteerd in `Cert:\LocalMachine\Root` | Eerst mislukt (zie hieronder), daarna geslaagd: zelfde SHA256-hash en SHA1-vingerafdruk `B89858BA...875D` als op mijn pc |
+| 5 | `Invoke-RestMethod https://localhost:9000/health` | Geslaagd: `status: ok`, zonder certificaatfout. Ook de ACME-directory antwoordt. |
+
+- **Wat misliep:**
+  - **Stap 1:** Docker Desktop stond al dagen open, maar de engine was gestopt. De WSL-distributie `docker-desktop` stond op *Stopped*. Docker Desktop afsluiten en opnieuw starten loste het op.
+  - **Stap 4c:** `Copy-Item -ToSession $s` gaf "the session Availability is set to None". WEB1 stond in VirtualBox op *saved*, dus de sessie was weg. Ook een nieuwe sessie lukte niet zolang WEB1 niet draaide. Na het starten van WEB1 en een nieuwe sessie lukte het wel. Mijn pc had op dat moment maar 0,9 GB vrij geheugen van 15,6 GB, met Docker (WSL2), DC1 en WEB1 samen. [aanvullen: had je WEB1 zelf opgeslagen, of gebeurde dat vanzelf?]
+- **Open punten:**
+  - **Bereikbaarheid via 192.168.56.1:** `https://192.168.56.1:9000/health` geeft een time-out. Voor DNS-01 is dat geen probleem, want CertPilot spreekt de CA aan via `localhost`. Bij HTTP-01, of als een server zelf een certificaat aanvraagt, moet dit nog opgelost worden.
+  - **Vertrouwen in de CA:** mijn pc en WEB1 vertrouwen nu alles wat deze CA ondertekent, voor elke domeinnaam. De sleutel van de CA staat in het Docker-volume. Dat kan ik beperken met een beleid in step-ca dat alleen namen onder `certpilot.local` toelaat, of door het root-certificaat te verwijderen na het project. [beslissen]
+  - **Geheugen:** als het geheugen een probleem blijft, kan ik het geheugen van WSL2 beperken. [beslissen]
+- **Bron:** Opdracht fase A, Claude Code, [bron invullen: documentatie van step-ca].

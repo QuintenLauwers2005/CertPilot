@@ -7,3 +7,4 @@ coverage.xml
 testResults.xml
 reports/
 CertPilot/reports/
+root_ca.crt
