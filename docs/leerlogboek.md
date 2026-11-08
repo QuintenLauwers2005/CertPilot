@@ -238,3 +238,56 @@ Mijn pc heeft geen certificaten in `LocalMachine\My` en geen IIS. Daarom draaide
   - Een account zonder adminrechten, waarbij de bindings niet gelezen kunnen worden.
   - Certificaten in de store `WebHosting`: die haalt de functie nog niet op.
 - **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.
+
+## Status en rapport (MVP-punt 3)
+
+### Opbouw in drie delen
+
+- **Datum:** 8 november 2026
+- **Wat ik deed:** Ik liet drie kleine delen bouwen die voortbouwen op de inventaris, zonder nieuwe servercode:
+  - **Configuratie (MVP-punt 1):** `Config\CertPilot.example.psd1` bevat de servers, de drempels (7 en 30 dagen) en de mappen voor logs en rapporten. `Import-CPConfiguration` leest het bestand in met `Import-PowerShellDataFile` en controleert alle sleutels en waarden. Mijn eigen `CertPilot.psd1` staat in `.gitignore`.
+  - **`Test-CPCertificateExpiry`:** geeft elk certificaat uit de inventaris een `Status` met de bestaande `Get-CPExpiryStatus`, en geeft de objecten weer door. De drempels komen uit de parameters, anders uit de configuratie, anders 7 en 30 dagen.
+  - **`Export-CPReport`:** schrijft een CSV en een HTML-rapport, met de meest dringende certificaten bovenaan en een kleur per status. Ondersteunt `-WhatIf`.
+- **Bron:** Opdracht MVP-punt 3, Claude Code.
+
+### Testresultaten
+
+- **Datum:** 8 november 2026
+- **Wat ik deed:** Ik testte met Pester en daarna met een echte uitvoering tegen WEB1.
+
+**Unit-tests (Pester 5.7.1)**
+
+| Testbestand | Aantal tests | Wat getest werd |
+|-------------|--------------|-----------------|
+| `Import-CPConfiguration.Tests.ps1` | 24 | Geldig bestand, elke ontbrekende sleutel, ongeldige waarden, bestand dat niet bestaat, kapot bestand. Alles in `TestDrive:`. |
+| `Test-CPCertificateExpiry.Tests.ps1` | 18 | Status per aantal dagen, doorgeven in de pipeline, verkeerd invoertype, drempels uit parameters en configuratie |
+| `Export-CPReport.Tests.ps1` | 20 | Sortering, lijsten samengevoegd tot tekst, kleuren, `-WhatIf`, validatie van `-Path` |
+| Bestaande tests | 46 | Nog altijd geslaagd |
+| **Totaal** | **108** | **0 mislukt, codedekking 90,8%** |
+
+PSScriptAnalyzer gaf 0 bevindingen in `./CertPilot` en `./Lab`.
+
+**Echte uitvoering tegen WEB1**
+
+```powershell
+Get-CPCertificateInventory -ComputerName 192.168.56.20 -Credential $cred |
+    Test-CPCertificateExpiry |
+    Export-CPReport -Path .\reports -Delimiter ';' | Invoke-Item
+```
+
+| Test | Wat ik testte | Resultaat |
+|------|---------------|-----------|
+| 1 | De volledige keten: inventaris, status en rapport | Geslaagd: 15 certificaten, een CSV en een HTML-rapport. Beide openden automatisch, in Excel en in de browser. |
+| 2 | CSV in Excel | Geslaagd: elke eigenschap in een eigen kolom, ook `Sites` en `DnsNames` als gewone tekst. Excel herkende `NotAfter` als datum en toont die in de Belgische vorm. |
+| 3 | HTML-rapport | Geslaagd: elke status in haar eigen kleur, gesorteerd van -93 tot 362 dagen. Samenvatting: 4 Vervallen, 3 Kritiek, 3 Waarschuwing, 5 OK. |
+| 4 | Logbestand | Geslaagd: regels voor de start, het einde (15 certificaten), het CSV-rapport en het HTML-rapport |
+
+- **Wat misliep:**
+  - **`[PSTypeName()]`:** de opdracht was om het type van de invoer met het PSTypeName te controleren. Met het attribuut `[PSTypeName()]` op de parameter gaf een verkeerd object alleen de vage fout "cannot be bound", en die kwam niet in `-ErrorVariable` terecht. De functies controleren het PSTypeName nu zelf met `Test-CPInventoryItem`. Een verkeerd object krijgt een duidelijke fout, en de goede objecten gaan gewoon door.
+  - **`-Confirm` en het logbestand:** met `Export-CPReport -Confirm` zou ook elke logregel om bevestiging vragen, omdat `Write-CPLog` die instelling overneemt. `Write-CPLog` schrijft nu altijd met `-WhatIf:$false -Confirm:$false`.
+  - **Excel:** een CSV met komma's opent in Excel met een Belgische taalinstelling in één kolom. Daarom kreeg `Export-CPReport` een parameter `-Delimiter`.
+  - **Lijsten in een tabel:** `Sites` is een lijst en zou in een CSV of HTML-tabel als `System.String[]` verschijnen. Ze wordt samengevoegd met `-join ', '`.
+  - **`.gitignore`:** de laatste regel had geen regeleinde, waardoor `reports/` eerst aan `testResults.xml` vastplakte. De rapporten bevatten echte servergegevens en horen niet in git.
+  - **Dagen en statussen in het rapport:** `vervallen-03` toonde -93 dagen en niet -90, en er waren 4 vervallen certificaten in plaats van 3. Dat is geen fout: het labo is op 5 november aangemaakt en drie dagen ouder geworden. `kritiek-01` (2 dagen) staat nu op -1 en is vervallen. `waarschuwing-01` (8 dagen) staat nu op 5 en is kritiek. Het rapport toont dus correct hoe certificaten van status veranderen naarmate de tijd verstrijkt. Met `-Reset` liggen de waarden weer op 3 Vervallen, 3 Kritiek, 4 Waarschuwing en 5 OK.
+- **Nog niet gedaan:** `Servers` en `LogPath` uit de configuratie worden nog niet gebruikt. `Get-CPCertificateInventory` neemt nog geen servers uit het bestand, en `Write-CPLog` schrijft nog naar zijn vaste map.
+- **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.
