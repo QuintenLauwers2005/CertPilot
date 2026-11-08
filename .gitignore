@@ -5,3 +5,5 @@
 CertPilot/Config/CertPilot.psd1
 coverage.xml
 testResults.xml
+reports/
+CertPilot/reports/

@@ -1,0 +1,129 @@
+BeforeAll {
+    . "$PSScriptRoot\..\..\CertPilot\Private\Import-CPConfiguration.ps1"
+
+    # Schrijft een configuratiebestand in TestDrive:. Elke sleutel kan je weglaten
+    # of vervangen, zodat elke test alleen toont wat ze verandert.
+    function New-ConfigFile {
+        param(
+            [hashtable]$Values = @{},
+            [string[]]$Without = @(),
+            [string]$Name = 'CertPilot.psd1'
+        )
+        $settings = [ordered]@{
+            Servers      = "@('192.168.56.20', 'WEB2')"
+            CriticalDays = '7'
+            WarningDays  = '30'
+            LogPath      = "'..\logs'"
+            ReportPath   = "'C:\CertPilot\reports'"
+        }
+        foreach ($key in $Values.Keys) { $settings[$key] = $Values[$key] }
+        foreach ($key in $Without) { $settings.Remove($key) }
+
+        $lines = @('@{') + @($settings.Keys | ForEach-Object { '    {0} = {1}' -f $_, $settings[$_] }) + @('}')
+        $path = Join-Path -Path 'TestDrive:\config' -ChildPath $Name
+        New-Item -Path (Split-Path $path) -ItemType Directory -Force | Out-Null
+        Set-Content -Path $path -Value $lines
+        $path
+    }
+}
+
+Describe 'Import-CPConfiguration' {
+    Context 'een geldig bestand' {
+        BeforeAll {
+            $script:config = Import-CPConfiguration -Path (New-ConfigFile)
+        }
+
+        It 'geeft de servers en drempels terug' {
+            $config.Servers | Should -Be @('192.168.56.20', 'WEB2')
+            $config.CriticalDays | Should -Be 7
+            $config.WarningDays | Should -Be 30
+        }
+
+        It 'heeft het type CertPilot.Configuration' {
+            $config.PSObject.TypeNames[0] | Should -Be 'CertPilot.Configuration'
+        }
+
+        It 'maakt een relatief pad volledig, tegenover de map van het bestand' {
+            $expected = Join-Path -Path (Get-PSDrive TestDrive).Root -ChildPath 'logs'
+            $config.LogPath | Should -Be ([System.IO.Path]::GetFullPath($expected))
+        }
+
+        It 'laat een volledig pad ongemoeid' {
+            $config.ReportPath | Should -Be 'C:\CertPilot\reports'
+        }
+
+        It 'zet een enkele server om naar een lijst' {
+            $single = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Servers = "'WEB1'" })
+            , $single.Servers | Should -BeOfType [string[]]
+            $single.Servers | Should -Be @('WEB1')
+        }
+    }
+
+    It 'leest het voorbeeldbestand van het project zonder fouten' {
+        $example = "$PSScriptRoot\..\..\CertPilot\Config\CertPilot.example.psd1"
+        $config = Import-CPConfiguration -Path $example -WarningVariable warnings
+        $config.CriticalDays | Should -BeLessThan $config.WarningDays
+        $warnings | Should -HaveCount 0
+    }
+
+    Context 'een ontbrekende sleutel' {
+        It 'meldt <Key> ontbreekt in de configuratie' -TestCases @(
+            @{ Key = 'Servers' }
+            @{ Key = 'CriticalDays' }
+            @{ Key = 'WarningDays' }
+            @{ Key = 'LogPath' }
+            @{ Key = 'ReportPath' }
+        ) {
+            $path = New-ConfigFile -Without $Key
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage "*$Key ontbreekt in de configuratie*"
+        }
+
+        It 'meldt alle problemen samen' {
+            $path = New-ConfigFile -Without 'CriticalDays', 'LogPath'
+            $thrown = { Import-CPConfiguration -Path $path } | Should -Throw -PassThru
+            $thrown.Exception.Message | Should -BeLike '*CriticalDays ontbreekt*'
+            $thrown.Exception.Message | Should -BeLike '*LogPath ontbreekt*'
+        }
+    }
+
+    Context 'ongeldige waarden' {
+        It 'weigert <Omschrijving>' -TestCases @(
+            @{ Omschrijving = 'een drempel als tekst'; Values = @{ CriticalDays = "'7'" }; Message = '*CriticalDays moet een geheel getal zijn*' }
+            @{ Omschrijving = 'een drempel met komma'; Values = @{ WarningDays = '30.5' }; Message = '*WarningDays moet een geheel getal zijn*' }
+            @{ Omschrijving = 'een drempel van 0'; Values = @{ CriticalDays = '0' }; Message = '*CriticalDays moet tussen 1 en 3650*' }
+            @{ Omschrijving = 'omgekeerde drempels'; Values = @{ CriticalDays = '30'; WarningDays = '7' }; Message = '*CriticalDays (30) moet kleiner zijn dan WarningDays (7)*' }
+            @{ Omschrijving = 'gelijke drempels'; Values = @{ CriticalDays = '30'; WarningDays = '30' }; Message = '*moet kleiner zijn dan*' }
+            @{ Omschrijving = 'een lege serverlijst'; Values = @{ Servers = '@()' }; Message = '*Servers bevat geen enkele server*' }
+            @{ Omschrijving = 'een lege servernaam'; Values = @{ Servers = "@('WEB1', '')" }; Message = '*Servers mag alleen*' }
+            @{ Omschrijving = 'een leeg pad'; Values = @{ ReportPath = "''" }; Message = '*ReportPath moet een niet-leeg pad zijn*' }
+        ) {
+            $path = New-ConfigFile -Values $Values
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage $Message
+        }
+
+        It 'waarschuwt voor een onbekende sleutel, zoals een tikfout' {
+            $path = New-ConfigFile -Values @{ WarningDay = '30' }
+            $null = Import-CPConfiguration -Path $path -WarningVariable warnings -WarningAction SilentlyContinue
+            "$warnings" | Should -BeLike '*Onbekende sleutel WarningDay*'
+        }
+    }
+
+    Context 'een bestand dat niet bestaat of niet te lezen is' {
+        It 'geeft een duidelijke fout als het bestand niet bestaat' {
+            $thrown = { Import-CPConfiguration -Path 'TestDrive:\bestaatniet.psd1' } | Should -Throw -PassThru
+            $thrown.Exception | Should -BeOfType [System.IO.FileNotFoundException]
+            $thrown.Exception.Message | Should -BeLike 'Configuratiebestand niet gevonden: *bestaatniet.psd1*'
+        }
+
+        It 'geeft een duidelijke fout bij een kapot bestand' {
+            $path = 'TestDrive:\kapot.psd1'
+            Set-Content -Path $path -Value '@{ Servers = '
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage '*kon niet gelezen worden*'
+        }
+
+        It 'weigert code in het bestand' {
+            $path = New-ConfigFile -Values @{ Servers = '(Get-Date)' }
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage '*kon niet gelezen worden*'
+        }
+    }
+}

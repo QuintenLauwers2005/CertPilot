@@ -25,8 +25,9 @@ Describe 'Get-CPCertificateInventory' {
         }
     }
 
-    It 'is de enige functie die de module exporteert' {
-        @((Get-Module CertPilot).ExportedFunctions.Keys) | Should -Be @('Get-CPCertificateInventory')
+    It 'wordt geexporteerd, samen met de andere publieke functies en niets meer' {
+        @((Get-Module CertPilot).ExportedFunctions.Keys | Sort-Object) |
+            Should -Be @('Export-CPReport', 'Get-CPCertificateInventory', 'Test-CPCertificateExpiry')
     }
 
     It 'heeft comment-based help met voorbeelden' {

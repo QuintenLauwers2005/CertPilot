@@ -29,12 +29,14 @@ function Write-CPLog {
     $line = '{0} [{1}] {2}' -f $now.ToString('yyyy-MM-dd HH:mm:ss'), $Level, $Message
     Write-Verbose $line
 
+    # Loggen is nooit de actie zelf: een aanroeper met -WhatIf of -Confirm mag het
+    # logbestand niet overslaan of er telkens een bevestiging voor vragen.
     try {
         $directory = Split-Path -Path $Path -Parent
         if ($directory -and -not (Test-Path -LiteralPath $directory -PathType Container)) {
-            New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            New-Item -Path $directory -ItemType Directory -Force -ErrorAction Stop -WhatIf:$false -Confirm:$false | Out-Null
         }
-        Add-Content -LiteralPath $Path -Value $line -Encoding UTF8 -ErrorAction Stop
+        Add-Content -LiteralPath $Path -Value $line -Encoding UTF8 -ErrorAction Stop -WhatIf:$false -Confirm:$false
     }
     catch {
         Write-Warning ('Kon niet naar het logbestand {0} schrijven: {1}' -f $Path, $_.Exception.Message)
