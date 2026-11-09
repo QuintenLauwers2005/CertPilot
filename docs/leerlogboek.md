@@ -369,3 +369,54 @@ Posh-ACME bewaart de bestanden in mijn profiel, onder `%LOCALAPPDATA%\Posh-ACME\
   - **PFX-wachtwoord:** het standaardwachtwoord `poshacme` is publiek bekend. CertPilot moet een eigen wachtwoord gebruiken als het een PFX naar een server kopieert.
   - **Privésleutel:** `cert.key` en de PFX-bestanden horen nooit in de repository of in een logbestand.
 - **Bron:** Opdracht fase B, Claude Code, logs van step-ca (`docker logs certpilot-ca`), [bron invullen: documentatie van Posh-ACME].
+
+### Fase C: vergelijking met win-acme (simple-acme)
+
+- **Datum:** 9 november 2026
+- **Wat ik deed:** Ik vergeleek eerst op papier en probeerde het daarna zelf uit. win-acme krijgt sinds versie 2.2.9.1 (2024) geen nieuwe versies meer. De ontwikkelaar werkt verder aan **simple-acme**, een fork van zijn eigen project die compatibel blijft met win-acme. Daarom testte ik simple-acme 2.4.1.2444. Ik installeerde het met winget op mijn pc en vroeg een certificaat aan voor `wacs-test.certpilot.local` bij mijn step-ca, met DNS-01.
+
+| Stap | Wat ik deed | Resultaat |
+|------|-------------|-----------|
+| C1 | Vergelijking op papier, op basis van de documentatie | Zie de tabel hieronder |
+| C2a | De CA bereikbaar maken voor WEB1, met een portproxy en een firewallregel | Mislukt en opgegeven (zie hieronder). |
+| C2b | `winget install simple-acme.simple-acme` | Geslaagd, maar zonder het commando `wacs` in `PATH`. Ik roep het programma aan via het volledige pad. |
+| C2c | In `settings.json` `DnsServers` op `192.168.56.10` gezet | Geslaagd |
+| C2d | Hulpscript `Lab\Set-CPLabDnsTxt.ps1` geschreven en met de hand getest | Geslaagd: `create` maakt het record aan, de container vindt het, `delete` verwijdert het |
+| C2e | Certificaat aangevraagd met `--validation script`, `--store pemfiles`, `--installation none` en `--notaskscheduler` | Eerst mislukt: de map voor de PEM-bestanden bestond niet. Daarna geslaagd. |
+
+**Vergelijking**
+
+| | Posh-ACME + CertPilot | win-acme / simple-acme |
+|---|---|---|
+| **Vorm** | PowerShell-module | Programma (`wacs.exe`) |
+| **Waar het draait** | Centraal op één beheer-pc, de servers via remoting | Op elke server apart, met een geplande taak als `SYSTEM` |
+| **IIS-bindings** | Zelf te schrijven in fase D | Ingebouwd |
+| **Vernieuwen** | CertPilot beslist, met `Test-CPCertificateExpiry` | Ingebouwd: na 55 dagen, of als het certificaat nog minder dan 7 dagen geldig is |
+| **DNS-01 met Windows DNS** | Geen bruikbare plugin op Windows 11 Home. Werkt via `Invoke-Command` op DC1. | Geen plugin. Werkt met een eigen script, dat simple-acme aanroept met `create` en `delete`. |
+| **TXT-record controleren voor de CA** | Niet in Posh-ACME | Ingebouwd (`PreValidateDns`) |
+| **Overzicht over servers heen** | Ja: inventaris en rapport | Nee: elke server kent alleen zijn eigen certificaten |
+| **Scripts van Posh-ACME** | Niet van toepassing | Volgens de documentatie niet compatibel |
+
+**Wat ik zag in de test**
+- **Controle vooraf:** simple-acme controleerde het TXT-record zelf via DC1 ("Preliminary validation succeeded"). Pas daarna liet het de CA controleren. Daardoor kan de fout uit mijn eerste poging in fase B hier niet gebeuren.
+- **Waarde in de log:** de waarde van het TXT-record staat er als `"***"`.
+- **Vertraging:** na de controle wachtte simple-acme nog 30 seconden (`DnsPropagationDelay`). Dat is nodig bij publieke DNS, maar niet in mijn labo.
+- **Sleutel:** RSA 3072, en niet RSA 2048 zoals bij Posh-ACME.
+- **ACME-account:** simple-acme maakte een eigen account aan, los van dat van Posh-ACME. Het account en de sleutels staan in `C:\ProgramData\simple-acme`, alleen leesbaar voor mijn account, SYSTEM en Administrators.
+- **Privésleutel op twee plaatsen:** in de map met PEM-bestanden, en ook als `.pfx` in de cache in ProgramData.
+- **Vernieuwen:** simple-acme meldde "Next renewal due after 2026/11/3", een datum in het verleden. Het vernieuwt als een certificaat nog minder dan 7 dagen geldig is. Een certificaat van 24 uur is dus al te laat voor het uitgegeven wordt, en een geplande taak zou het elke dag opnieuw aanvragen. Dat is hetzelfde probleem als bij CertPilot met drempels van 7 en 30 dagen.
+- **Zonder adminrechten:** "Running as limited user, some options disabled" en "Error creating event logger". De opties voor IIS en de certificaatstore waren uitgeschakeld. Voor deze test was dat geen probleem.
+
+- **Wat misliep:**
+  - **Portproxy (C2a):** poort 9000 luisterde eerst alleen op `127.0.0.1`, via `wslrelay`. Met `netsh interface portproxy` en een firewallregel probeerde ik de CA bereikbaar te maken op 192.168.56.1. De regel stond in `netsh`, maar er luisterde niets. Later luisterde `com.docker.backend` wel op `0.0.0.0:9000`, maar een verbinding naar poort 9000 gaf nog altijd een time-out op elk adres behalve `localhost`. De oorzaak vond ik niet. Daarom testte ik simple-acme op mijn pc in plaats van op WEB1.
+  - **`wacs` niet gevonden:** winget maakte geen snelkoppeling. Ik gebruik het volledige pad in de variabele `$wacs`.
+  - **Map voor PEM-bestanden:** simple-acme maakt die map niet zelf aan en stopt dan met "invalid --pemfilespath".
+  - **PSScriptAnalyzer op het hulpscript:** 13 bevindingen. `-ArgumentList` met `param()` werd `$using:`, en de parameter `CredentialPath` werd `AccountFile`. Daarna 0 bevindingen.
+- **Conclusie voor het designverslag:** [in eigen woorden uitwerken]
+  - **Architectuur:** win-acme en simple-acme werken per server. Elke server moet de CA dan zelf kunnen bereiken. In mijn labo lukte dat niet, en dat toont precies het nadeel. CertPilot werkt centraal: alleen de beheer-pc spreekt de CA aan, en er is één overzicht over alle servers.
+  - **Wat CertPilot kan overnemen:** het TXT-record zelf controleren voor de CA controleert, de waarde niet in de log tonen, en het record na afloop opruimen.
+- **Nog te doen:**
+  - simple-acme opruimen: de map met PEM-bestanden, `C:\ProgramData\simple-acme`, en `winget uninstall simple-acme.simple-acme`.
+  - De portproxy en de firewallregel `CertPilot CA (labo)` verwijderen. Ze werken niet, maar staan er nog.
+  - `dc1-credential.xml` blijft staan voor fase D, buiten de repository. In een echte omgeving zou ik een apart account in DnsAdmins gebruiken in plaats van de domeinbeheerder. [beslissen]
+- **Bron:** Opdracht fase C, Claude Code, documentatie van simple-acme (simple-acme.com: projectgeschiedenis, DNS-validatie, scriptvalidatie, IIS-installatie, automatisch vernieuwen, instellingen en CLI), releases van win-acme op GitHub, mijn eigen testuitvoer.
