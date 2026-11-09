@@ -324,3 +324,48 @@ Get-CPCertificateInventory -ComputerName 192.168.56.20 -Credential $cred |
   - **Vertrouwen in de CA:** mijn pc en WEB1 vertrouwen nu alles wat deze CA ondertekent, voor elke domeinnaam. De sleutel van de CA staat in het Docker-volume. Dat kan ik beperken met een beleid in step-ca dat alleen namen onder `certpilot.local` toelaat, of door het root-certificaat te verwijderen na het project. [beslissen]
   - **Geheugen:** als het geheugen een probleem blijft, kan ik het geheugen van WSL2 beperken. [beslissen]
 - **Bron:** Opdracht fase A, Claude Code, [bron invullen: documentatie van step-ca].
+
+### Fase B: een eerste certificaat met de hand aanvragen met Posh-ACME
+
+- **Datum:** 9 november 2026
+- **Wat ik deed:** Ik vroeg met Posh-ACME 4.35.0 een certificaat aan bij mijn step-ca, met de hand en via DNS-01. Ik gebruikte een nieuwe naam, `acme-test.certpilot.local`, zodat de 15 labosites onaangeroerd bleven.
+
+| Stap | Wat ik deed | Resultaat |
+|------|-------------|-----------|
+| B1 | `Install-Module Posh-ACME -Scope CurrentUser` | Geslaagd: versie 4.35.0 |
+| B2 | `Set-PAServer` naar `https://localhost:9000/acme/acme/directory` | Geslaagd. De melding over de gebruiksvoorwaarden had geen link, omdat step-ca er geen heeft. |
+| B3 | `New-PAAccount -AcceptTOS` | Geslaagd: account met status `valid` en een ES256-sleutel |
+| B4 | Een test-TXT-record op DC1 aangemaakt en opgezocht vanuit de container van de CA | Geslaagd: de container vond `certpilot-test` via DC1 |
+| B5 | `New-PACertificate` met de plugin `Manual` en `-DnsSleep 5` | Eerst twee keer mislukt (zie hieronder), daarna geslaagd |
+| B6 | Het certificaat en de keten bekeken | Geslaagd: keten certificaat → Intermediate CA → Root CA |
+
+**Het uitgegeven certificaat**
+
+| Eigenschap | Waarde |
+|------------|--------|
+| Subject en SAN | `acme-test.certpilot.local` |
+| Uitgever | `CertPilot-Lab-CA Intermediate CA` |
+| Geldig | 9/11/2026 13:54 tot 10/11/2026 13:55, ongeveer 24 uur |
+| Sleutel | RSA 2048 |
+| Gebruik | Server Authentication, Client Authentication |
+
+Posh-ACME bewaart de bestanden in mijn profiel, onder `%LOCALAPPDATA%\Posh-ACME\localhost_9000\<account>\acme-test.certpilot.local`:
+- **Certificaten:** `cert.cer` (het certificaat), `chain.cer` (de intermediate CA) en `fullchain.cer` (beide samen).
+- **Sleutel:** `cert.key`, de privésleutel.
+- **PFX-bestanden:** `cert.pfx` en `fullchain.pfx`, met het standaardwachtwoord `poshacme`.
+- **Aanvraag:** `request.csr` en `order.json`.
+
+- **Wat misliep:**
+  - **DNS-plugin:** de plugin `Windows` van Posh-ACME heeft de module `DnsServer` nodig, die bij RSAT hoort. RSAT bestaat niet voor Windows 11 Home. Daarom gebruikte ik de plugin `Manual`: Posh-ACME toont het TXT-record, en ik maakte het zelf aan op DC1 met `Add-DnsServerResourceRecord` via `Invoke-Command`.
+  - **DC1 onbereikbaar:** DC1 stond in VirtualBox op *running*, maar antwoordde niet op ping, DNS of WinRM. Na een herstart werkte alles weer. Mijn pc had toen maar 1,7 GB vrij geheugen.
+  - **Eerste poging:** mislukt met "Timed out waiting 60 seconds for authorizations to become valid". De logs van de CA toonden "There was a problem with a DNS query during identifier validation". Ik had het record in een tweede terminal willen aanmaken, maar daar bestond `$dc` niet: variabelen gelden alleen in de terminal waarin je ze aanmaakt. Het record werd dus nooit aangemaakt. De CA controleert maar één keer, op het moment dat Posh-ACME de controle vraagt, en probeert het daarna niet opnieuw.
+  - **Tweede poging:** ik plakte de voorbeeldtekst uit de instructies in plaats van de echte waarde. `nslookup` toonde die tekst, dus ik zag de fout voor ik de CA liet controleren. Ik verwijderde het record, maakte het opnieuw aan met de juiste waarde, en daarna lukte het.
+  - **Keten:** zonder `chain.cer` kon Windows de keten niet opbouwen, omdat de intermediate CA in geen enkele store staat.
+- **Wat ik leerde voor fase D:**
+  - **TXT-record aanmaken:** CertPilot moet dat zelf doen op DC1 via `Invoke-Command`, want de plugin `Windows` werkt niet op mijn pc. [beslissen: een eigen Posh-ACME-plugin, of de stappen van ACME zelf aansturen]
+  - **Eerst zelf controleren:** CertPilot moet het TXT-record via DC1 opzoeken voor het de CA laat controleren, want de CA probeert het maar één keer.
+  - **Geldigheid tegenover drempels:** step-ca geeft standaard certificaten van 24 uur. Met drempels van 7 en 30 dagen staat zo'n certificaat meteen op Kritiek, en CertPilot zou het bij elke uitvoering vernieuwen. [beslissen: de geldigheid in step-ca langer maken, bijvoorbeeld 90 dagen zoals Let's Encrypt, of de drempels aanpassen]
+  - **Volledige keten:** bij het installeren op WEB1 moet de intermediate CA mee, bijvoorbeeld via `fullchain.pfx`. Anders krijgt een browser een onvolledige keten.
+  - **PFX-wachtwoord:** het standaardwachtwoord `poshacme` is publiek bekend. CertPilot moet een eigen wachtwoord gebruiken als het een PFX naar een server kopieert.
+  - **Privésleutel:** `cert.key` en de PFX-bestanden horen nooit in de repository of in een logbestand.
+- **Bron:** Opdracht fase B, Claude Code, logs van step-ca (`docker logs certpilot-ca`), [bron invullen: documentatie van Posh-ACME].
