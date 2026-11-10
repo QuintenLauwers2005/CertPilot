@@ -23,4 +23,12 @@
     # Mappen voor het logbestand en de rapporten. Ze worden aangemaakt als ze ontbreken.
     LogPath      = '..\logs'
     ReportPath   = '..\reports'
+
+    # Optioneel, alleen nodig voor Invoke-CPCertificateRenewal: waar CertPilot nieuwe
+    # certificaten aanvraagt (ACME), en waar het de TXT-records voor DNS-01 zet.
+    Acme         = @{
+        DirectoryUrl = 'https://localhost:9000/acme/acme/directory'
+        DnsZone      = 'certpilot.local'
+        DnsServer    = '192.168.56.10'
+    }
 }

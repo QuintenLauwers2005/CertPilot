@@ -108,6 +108,36 @@ Describe 'Import-CPConfiguration' {
         }
     }
 
+    Context 'het optionele blok Acme' {
+        It 'is niet verplicht' {
+            (Import-CPConfiguration -Path (New-ConfigFile)).Acme | Should -BeNullOrEmpty
+        }
+
+        It 'geeft DirectoryUrl, DnsZone en DnsServer terug' {
+            $acme = "@{ DirectoryUrl = 'https://localhost:9000/acme/acme/directory'; DnsZone = 'certpilot.local'; DnsServer = '192.168.56.10' }"
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Acme = $acme })
+            $config.Acme.DirectoryUrl | Should -Be 'https://localhost:9000/acme/acme/directory'
+            $config.Acme.DnsZone | Should -Be 'certpilot.local'
+            $config.Acme.DnsServer | Should -Be '192.168.56.10'
+        }
+
+        It 'weigert <Omschrijving>' -TestCases @(
+            @{ Omschrijving = 'een ontbrekende DnsServer'; Acme = "@{ DirectoryUrl = 'https://ca/dir'; DnsZone = 'certpilot.local' }"; Message = '*Acme.DnsServer ontbreekt in de configuratie*' }
+            @{ Omschrijving = 'een lege DnsZone'; Acme = "@{ DirectoryUrl = 'https://ca/dir'; DnsZone = ''; DnsServer = 'dc1' }"; Message = '*Acme.DnsZone moet een niet-lege tekst zijn*' }
+            @{ Omschrijving = 'een adres zonder https'; Acme = "@{ DirectoryUrl = 'http://ca/dir'; DnsZone = 'certpilot.local'; DnsServer = 'dc1' }"; Message = '*Acme.DirectoryUrl moet met https:// beginnen*' }
+            @{ Omschrijving = 'een tekst in plaats van een blok'; Acme = "'https://ca/dir'"; Message = '*Acme moet een blok*' }
+        ) {
+            $path = New-ConfigFile -Values @{ Acme = $Acme }
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage $Message
+        }
+
+        It 'waarschuwt voor een onbekende sleutel in het blok' {
+            $acme = "@{ DirectoryUrl = 'https://ca/dir'; DnsZone = 'certpilot.local'; DnsServer = 'dc1'; DnsSrever = 'x' }"
+            $null = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Acme = $acme }) -WarningVariable warnings -WarningAction SilentlyContinue
+            "$warnings" | Should -BeLike '*Onbekende sleutel Acme.DnsSrever*'
+        }
+    }
+
     Context 'een bestand dat niet bestaat of niet te lezen is' {
         It 'geeft een duidelijke fout als het bestand niet bestaat' {
             $thrown = { Import-CPConfiguration -Path 'TestDrive:\bestaatniet.psd1' } | Should -Throw -PassThru

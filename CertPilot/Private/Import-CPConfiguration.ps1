@@ -39,6 +39,8 @@ function Import-CPConfiguration {
     }
 
     $requiredKeys = 'Servers', 'CriticalDays', 'WarningDays', 'LogPath', 'ReportPath'
+    # Optioneel: alleen nodig om te vernieuwen, niet om te inventariseren.
+    $optionalKeys = @('Acme')
     $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
     foreach ($key in $requiredKeys) {
@@ -47,7 +49,7 @@ function Import-CPConfiguration {
         }
     }
     foreach ($key in $data.Keys) {
-        if ($key -notin $requiredKeys) {
+        if ($key -notin $requiredKeys -and $key -notin $optionalKeys) {
             Write-Warning ('Onbekende sleutel {0} in {1} wordt genegeerd.' -f $key, $fullPath)
         }
     }
@@ -104,6 +106,44 @@ function Import-CPConfiguration {
         }
     }
 
+    $acme = $null
+    if ($data.ContainsKey('Acme')) {
+        $acmeKeys = 'DirectoryUrl', 'DnsZone', 'DnsServer'
+        if ($data.Acme -isnot [hashtable]) {
+            $problems.Add('Acme moet een blok @{ ... } zijn met DirectoryUrl, DnsZone en DnsServer.')
+        }
+        else {
+            $acmeValid = $true
+            foreach ($key in $acmeKeys) {
+                $value = $data.Acme[$key]
+                if (-not $data.Acme.ContainsKey($key)) {
+                    $problems.Add(('Acme.{0} ontbreekt in de configuratie.' -f $key))
+                    $acmeValid = $false
+                }
+                elseif ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
+                    $problems.Add(('Acme.{0} moet een niet-lege tekst zijn.' -f $key))
+                    $acmeValid = $false
+                }
+            }
+            foreach ($key in $data.Acme.Keys) {
+                if ($key -notin $acmeKeys) {
+                    Write-Warning ('Onbekende sleutel Acme.{0} in {1} wordt genegeerd.' -f $key, $fullPath)
+                }
+            }
+            if ($data.Acme.DirectoryUrl -is [string] -and $data.Acme.DirectoryUrl -and $data.Acme.DirectoryUrl -notmatch '^https://') {
+                $problems.Add(('Acme.DirectoryUrl moet met https:// beginnen, maar is {0}.' -f $data.Acme.DirectoryUrl))
+                $acmeValid = $false
+            }
+            if ($acmeValid) {
+                $acme = [PSCustomObject]@{
+                    DirectoryUrl = $data.Acme.DirectoryUrl
+                    DnsZone      = $data.Acme.DnsZone
+                    DnsServer    = $data.Acme.DnsServer
+                }
+            }
+        }
+    }
+
     if ($problems.Count -gt 0) {
         throw [System.IO.InvalidDataException]::new(
             ('Fout in configuratiebestand {0}:{1}{2}' -f $fullPath, [Environment]::NewLine, ($problems -join [Environment]::NewLine))
@@ -118,5 +158,6 @@ function Import-CPConfiguration {
         WarningDays  = $data.WarningDays
         LogPath      = $resolvedPaths.LogPath
         ReportPath   = $resolvedPaths.ReportPath
+        Acme         = $acme
     }
 }
