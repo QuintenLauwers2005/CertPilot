@@ -49,10 +49,6 @@ Describe 'Invoke-CPCertificateRenewal' {
                 NotAfter = [datetime]'2026-12-27'; PfxPath = 'C:\posh\fullchain.pfx'
             }
         }
-        Mock Install-CPIisCertificate -ModuleName CertPilot {
-            [PSCustomObject]@{ PSTypeName = 'CertPilot.InstallResult'; Bindings = @('site (*:443:x)'); OldCertificateRemoved = [bool]$RemoveOldCertificate }
-        }
-
         $script:items = @(
             New-StatusItem -Name 'ok-01' -DaysRemaining 35 -Status 'OK'
             New-StatusItem -Name 'waarschuwing-01' -DaysRemaining 12 -Status 'Waarschuwing'
@@ -67,10 +63,10 @@ Describe 'Invoke-CPCertificateRenewal' {
     }
 
     Context 'welke certificaten' {
-        It 'vernieuwt Waarschuwing, Kritiek en Vervallen, de meest dringende eerst' {
+        It 'vraagt aan voor Waarschuwing, Kritiek en Vervallen, de meest dringende eerst' {
             $results = @($script:items | Invoke-CPCertificateRenewal @settings -Credential $adminCredential)
             $script:requested | Should -Be @('vervallen-01.certpilot.local', 'kritiek-01.certpilot.local', 'waarschuwing-01.certpilot.local')
-            $results.Result | Should -Be @('Vernieuwd', 'Vernieuwd', 'Vernieuwd')
+            $results.Result | Should -Be @('Aangevraagd', 'Aangevraagd', 'Aangevraagd')
         }
 
         It 'geeft geen resultaat voor een certificaat dat OK is' {
@@ -78,7 +74,7 @@ Describe 'Invoke-CPCertificateRenewal' {
             $results.Subject | Should -Not -Contain 'CN=ok-01.certpilot.local'
         }
 
-        It 'vernieuwt alleen de gekozen statussen' {
+        It 'vraagt alleen aan voor de gekozen statussen' {
             $null = $script:items | Invoke-CPCertificateRenewal @settings -Status 'Vervallen'
             $script:requested | Should -Be @('vervallen-01.certpilot.local')
         }
@@ -107,47 +103,52 @@ Describe 'Invoke-CPCertificateRenewal' {
     }
 
     Context 'de stappen' {
-        It 'vraagt aan met de namen en instellingen, en installeert op dezelfde server in plaats van het oude certificaat' {
+        It 'vraagt aan met de namen van het oude certificaat en de instellingen' {
             $item = New-StatusItem -Name 'kritiek-02' -DaysRemaining 3 -Status 'Kritiek' -DnsNames @('kritiek-02.certpilot.local', 'www.certpilot.local') -Computer '192.168.56.20'
-            $null = $item | Invoke-CPCertificateRenewal @settings -Credential $adminCredential -RemoveOldCertificate
+            $null = $item | Invoke-CPCertificateRenewal @settings
 
             Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
                 ($DnsName -join ',') -eq 'kritiek-02.certpilot.local,www.certpilot.local' -and
                 $DirectoryUrl -eq 'https://localhost:9000/acme/acme/directory' -and $ZoneName -eq 'certpilot.local' -and $DnsServer -eq '192.168.56.10'
             }
-            Should -Invoke Install-CPIisCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
-                $ComputerName -eq '192.168.56.20' -and $OldThumbprint -eq $item.Thumbprint -and
-                $Certificate.DnsNames[0] -eq 'kritiek-02.certpilot.local' -and $RemoveOldCertificate -and
-                $Credential.UserName -eq 'CERTPILOT\admin'
-            }
         }
 
-        It 'gebruikt het serveraccount ook voor DNS als er geen apart is' {
+        It 'gebruikt -Credential als account voor DNS' {
             $null = $script:items[1] | Invoke-CPCertificateRenewal @settings -Credential $adminCredential
             Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $DnsCredential.UserName -eq 'CERTPILOT\admin' }
         }
 
-        It 'gebruikt een apart DNS-account als dat is opgegeven' {
-            $dnsCredential = New-Object System.Management.Automation.PSCredential ('CERTPILOT\dns', (ConvertTo-SecureString 'x' -AsPlainText -Force))
-            $null = $script:items[1] | Invoke-CPCertificateRenewal @settings -Credential $adminCredential -DnsCredential $dnsCredential
-            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $DnsCredential.UserName -eq 'CERTPILOT\dns' }
-            Should -Invoke Install-CPIisCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\admin' }
+        It 'aanvaardt ook -DnsCredential als naam voor dat account' {
+            $null = $script:items[1] | Invoke-CPCertificateRenewal @settings -DnsCredential $adminCredential
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $DnsCredential.UserName -eq 'CERTPILOT\admin' }
         }
 
-        It 'geeft een CertPilot.RenewalResult met het oude en het nieuwe certificaat' {
-            $result = $script:items[3] | Invoke-CPCertificateRenewal @settings -RemoveOldCertificate
+        It 'installeert zelf niets' {
+            (Get-Command Invoke-CPCertificateRenewal).Parameters.Keys | Should -Not -Contain 'RemoveOldCertificate'
+            # Kijkt naar de echte aanroepen in de code, niet naar de help of de meldingen.
+            $calls = (Get-Command Invoke-CPCertificateRenewal).ScriptBlock.Ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) |
+                ForEach-Object { $_.GetCommandName() }
+            $calls | Should -Contain 'Request-CPAcmeCertificate'
+            $calls | Where-Object { $_ -like 'Install-CP*' -or $_ -like 'Set-CP*Binding' } | Should -BeNullOrEmpty
+        }
+
+        It 'geeft een CertPilot.RenewalResult met de server, het oude en het nieuwe certificaat' {
+            $result = $script:items[3] | Invoke-CPCertificateRenewal @settings
             $result.PSObject.TypeNames[0] | Should -Be 'CertPilot.RenewalResult'
+            $result.Result | Should -Be 'Aangevraagd'
+            $result.ComputerName | Should -Be 'WEB1'
             $result.OldStatus | Should -Be 'Kritiek'
             $result.OldThumbprint | Should -Be $script:items[3].Thumbprint
-            $result.NewThumbprint | Should -Not -BeNullOrEmpty
+            $result.Certificate.PSObject.TypeNames[0] | Should -Be 'CertPilot.IssuedCertificate'
+            $result.NewThumbprint | Should -Be $result.Certificate.Thumbprint
             $result.NewNotAfter | Should -Be ([datetime]'2026-12-27')
-            $result.Message | Should -Be '1 binding(s) omgezet, oud certificaat verwijderd'
+            $result.Message | Should -Be 'klaar om te installeren met Install-CPCertificate'
         }
 
         It 'logt het begin en een samenvatting' {
             $null = $script:items | Invoke-CPCertificateRenewal @settings
-            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Vernieuwing gestart voor 3 certificaat/certificaten' }
-            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Vernieuwing klaar: 3 Vernieuwd' }
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Aanvraag gestart voor 3 certificaat/certificaten' }
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Aanvraag klaar: 3 Aangevraagd' }
         }
     }
 
@@ -157,10 +158,10 @@ Describe 'Invoke-CPCertificateRenewal' {
                 throw 'ACME-aanvraag voor kritiek-01.certpilot.local mislukt: De CA keurde de DNS-01-challenge af.'
             }
             $results = @($script:items | Invoke-CPCertificateRenewal @settings -WarningVariable warnings -WarningAction SilentlyContinue)
-            $results.Result | Should -Be @('Vernieuwd', 'Mislukt', 'Vernieuwd')
+            $results.Result | Should -Be @('Aangevraagd', 'Mislukt', 'Aangevraagd')
             $results[1].Message | Should -BeLike '*De CA keurde de DNS-01-challenge af*'
             "$warnings" | Should -BeLike '*kritiek-01.certpilot.local op WEB1*'
-            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Vernieuwing klaar: 2 Vernieuwd, 1 Mislukt' }
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Aanvraag klaar: 2 Aangevraagd, 1 Mislukt' }
         }
 
         It 'zegt welke instellingen ontbreken zonder parameters en zonder configuratie' {
@@ -197,6 +198,5 @@ Describe 'Invoke-CPCertificateRenewal' {
         $results = @($script:items | Invoke-CPCertificateRenewal @settings -WhatIf)
         $results.Result | Should -Be @('Gesimuleerd', 'Gesimuleerd', 'Gesimuleerd')
         Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 0
-        Should -Invoke Install-CPIisCertificate -ModuleName CertPilot -Times 0
     }
 }

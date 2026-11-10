@@ -1,16 +1,16 @@
 function Invoke-CPCertificateRenewal {
     <#
     .SYNOPSIS
-        Vernieuwt de certificaten die bijna of al vervallen zijn, en installeert ze in IIS.
+        Vraagt nieuwe certificaten aan voor de certificaten die bijna of al vervallen zijn.
 
     .DESCRIPTION
         Neemt de objecten van Test-CPCertificateExpiry aan uit de pipeline. Voor elk
-        certificaat met de status Waarschuwing, Kritiek of Vervallen:
+        certificaat met de status Waarschuwing, Kritiek of Vervallen vraagt het een
+        nieuw certificaat aan bij de ACME-server, met dezelfde namen, en met DNS-01
+        op de DNS-server (provider Acme).
 
-          1. vraagt het een nieuw certificaat aan bij de ACME-server, met DNS-01 op
-             de DNS-server (provider Acme);
-          2. installeert het dat op dezelfde server, en zet elke HTTPS-binding van
-             het oude certificaat om naar het nieuwe (target IIS).
+        Installeren doet deze functie niet: stuur het resultaat door naar
+        Install-CPCertificate. Zo kan je eerst bekijken wat er aangevraagd is.
 
         De meest dringende certificaten komen eerst. Mislukt een certificaat, dan
         gaat CertPilot verder met het volgende; het resultaat zegt wat er misliep.
@@ -27,11 +27,9 @@ function Invoke-CPCertificateRenewal {
         Welke statussen vernieuwd worden. Standaard Waarschuwing, Kritiek en Vervallen.
 
     .PARAMETER Credential
-        Een account met adminrechten op de servers.
-
-    .PARAMETER DnsCredential
-        Een account dat TXT-records mag aanmaken op de DNS-server. Zonder deze
-        parameter wordt -Credential gebruikt.
+        Een account dat TXT-records mag aanmaken op de DNS-server. In het labo is
+        dat dezelfde domeinbeheerder als voor de servers; in een echte omgeving
+        bij voorkeur een apart account in DnsAdmins.
 
     .PARAMETER DirectoryUrl
         Het adres van de ACME-directory. Anders Acme.DirectoryUrl uit de configuratie.
@@ -45,34 +43,33 @@ function Invoke-CPCertificateRenewal {
     .PARAMETER ConfigurationPath
         Een configuratiebestand. Standaard Config\CertPilot.psd1 in de module, als dat bestaat.
 
-    .PARAMETER RemoveOldCertificate
-        Verwijdert het oude certificaat van de server als geen binding het nog gebruikt.
-
     .EXAMPLE
         Get-CPCertificateInventory -ComputerName 192.168.56.20 -Credential $cred |
             Test-CPCertificateExpiry |
             Invoke-CPCertificateRenewal -Credential $cred -WhatIf
 
-        Toont welke certificaten vernieuwd zouden worden, zonder iets te veranderen.
+        Toont welke certificaten aangevraagd zouden worden, zonder iets te veranderen.
 
     .EXAMPLE
         Get-CPCertificateInventory -ComputerName 192.168.56.20 -Credential $cred |
             Test-CPCertificateExpiry |
-            Invoke-CPCertificateRenewal -Credential $cred -RemoveOldCertificate
+            Where-Object Status -in 'Kritiek', 'Vervallen' |
+            Invoke-CPCertificateRenewal -Credential $cred |
+            Install-CPCertificate -Credential $cred -RemoveOldCertificate
 
-        Vernieuwt alles met status Waarschuwing, Kritiek of Vervallen, en ruimt de oude certificaten op.
+        De volledige keten: aanvragen en meteen installeren.
 
     .EXAMPLE
         $inventaris | Test-CPCertificateExpiry | Invoke-CPCertificateRenewal -Credential $cred -Status Vervallen
 
-        Vernieuwt alleen de certificaten die al vervallen zijn.
+        Vraagt alleen nieuwe certificaten aan voor de certificaten die al vervallen zijn.
 
     .OUTPUTS
-        CertPilot.RenewalResult, een per certificaat dat niet OK was.
+        CertPilot.RenewalResult, een per certificaat dat niet OK was. Bij resultaat
+        Aangevraagd zit het nieuwe certificaat in de eigenschap Certificate.
 
     .NOTES
-        Vereist Posh-ACME op deze pc (Install-Module Posh-ACME -Scope CurrentUser),
-        en op de servers PowerShell remoting, adminrechten en IISAdministration.
+        Vereist Posh-ACME op deze pc (Install-Module Posh-ACME -Scope CurrentUser).
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType('CertPilot.RenewalResult')]
@@ -83,13 +80,10 @@ function Invoke-CPCertificateRenewal {
         [ValidateSet('Waarschuwing', 'Kritiek', 'Vervallen', 'OK')]
         [string[]]$Status = @('Waarschuwing', 'Kritiek', 'Vervallen'),
 
+        [Alias('DnsCredential')]
         [System.Management.Automation.PSCredential]
         [System.Management.Automation.Credential()]
         $Credential = [System.Management.Automation.PSCredential]::Empty,
-
-        [System.Management.Automation.PSCredential]
-        [System.Management.Automation.Credential()]
-        $DnsCredential = [System.Management.Automation.PSCredential]::Empty,
 
         [ValidatePattern('^https://')]
         [string]$DirectoryUrl,
@@ -101,9 +95,7 @@ function Invoke-CPCertificateRenewal {
         [string]$DnsServer,
 
         [ValidateNotNullOrEmpty()]
-        [string]$ConfigurationPath,
-
-        [switch]$RemoveOldCertificate
+        [string]$ConfigurationPath
     )
 
     begin {
@@ -135,11 +127,6 @@ function Invoke-CPCertificateRenewal {
             throw ('Er ontbreken instellingen om te vernieuwen: {0}. Geef ze op als parameter of zet ze in het blok Acme van de configuratie.' -f ($missing -join ', '))
         }
 
-        # Hetzelfde account voor DNS als voor de servers, tenzij er een apart is opgegeven.
-        if ($DnsCredential -eq [System.Management.Automation.PSCredential]::Empty) {
-            $DnsCredential = $Credential
-        }
-
         $items = New-Object -TypeName 'System.Collections.Generic.List[object]'
     }
 
@@ -162,7 +149,7 @@ function Invoke-CPCertificateRenewal {
         $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
         $sorted = @($items | Sort-Object -Property DaysRemaining, ComputerName, Subject)
         if ($sorted.Count -gt 0) {
-            Write-CPLog -Message ('Vernieuwing gestart voor {0} certificaat/certificaten' -f $sorted.Count)
+            Write-CPLog -Message ('Aanvraag gestart voor {0} certificaat/certificaten' -f $sorted.Count)
         }
 
         foreach ($item in $sorted) {
@@ -176,6 +163,7 @@ function Invoke-CPCertificateRenewal {
                 OldThumbprint = $item.Thumbprint
                 NewThumbprint = $null
                 NewNotAfter   = $null
+                Certificate   = $null
                 Result        = $null
                 Message       = $null
             }
@@ -210,7 +198,7 @@ function Invoke-CPCertificateRenewal {
             }
 
             $target = '{0} op {1} ({2}, {3} dagen)' -f ($names -join ', '), $item.ComputerName, $item.Status, $item.DaysRemaining
-            if (-not $PSCmdlet.ShouldProcess($target, 'Certificaat vernieuwen')) {
+            if (-not $PSCmdlet.ShouldProcess($target, 'Nieuw certificaat aanvragen')) {
                 $result.Result = 'Gesimuleerd'
                 $results.Add($result)
                 continue
@@ -223,25 +211,16 @@ function Invoke-CPCertificateRenewal {
                     DirectoryUrl  = $settings.DirectoryUrl
                     ZoneName      = $settings.ZoneName
                     DnsServer     = $settings.DnsServer
-                    DnsCredential = $DnsCredential
+                    DnsCredential = $Credential
                     Confirm       = $false
                 }
                 $newCertificate = Request-CPAcmeCertificate @requestParameters
 
-                $installParameters = @{
-                    ComputerName         = $item.ComputerName
-                    Certificate          = $newCertificate
-                    OldThumbprint        = $item.Thumbprint
-                    Credential           = $Credential
-                    RemoveOldCertificate = $RemoveOldCertificate
-                    Confirm              = $false
-                }
-                $installation = Install-CPIisCertificate @installParameters
-
+                $result.Certificate = $newCertificate
                 $result.NewThumbprint = $newCertificate.Thumbprint
                 $result.NewNotAfter = $newCertificate.NotAfter
-                $result.Result = 'Vernieuwd'
-                $result.Message = '{0} binding(s) omgezet{1}' -f @($installation.Bindings).Count, $(if ($installation.OldCertificateRemoved) { ', oud certificaat verwijderd' })
+                $result.Result = 'Aangevraagd'
+                $result.Message = 'klaar om te installeren met Install-CPCertificate'
             }
             catch {
                 # Verder met het volgende certificaat; de fout staat in het resultaat en in het log.
@@ -254,11 +233,11 @@ function Invoke-CPCertificateRenewal {
 
         if ($sorted.Count -gt 0) {
             # Vaste volgorde, zodat de samenvatting altijd hetzelfde leest.
-            $summary = @(foreach ($outcome in 'Vernieuwd', 'Mislukt', 'Overgeslagen', 'Gesimuleerd') {
+            $summary = @(foreach ($outcome in 'Aangevraagd', 'Mislukt', 'Overgeslagen', 'Gesimuleerd') {
                     $count = @($results | Where-Object { $_.Result -eq $outcome }).Count
                     if ($count -gt 0) { '{0} {1}' -f $count, $outcome }
                 }) -join ', '
-            Write-CPLog -Message ('Vernieuwing klaar: {0}' -f $summary)
+            Write-CPLog -Message ('Aanvraag klaar: {0}' -f $summary)
         }
         foreach ($result in $results) {
             $result

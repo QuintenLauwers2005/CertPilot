@@ -22,7 +22,9 @@
 
 .PARAMETER Reset
     Verwijdert eerst de testsites, de certificaten waarvan de FriendlyName begint
-    met CertPilot-Lab- en de sitemappen, en bouwt daarna alles opnieuw op.
+    met CertPilot-Lab-, de certificaten die CertPilot voor de testsites bij de
+    labo-CA (CertPilot-Lab-CA) aanvroeg, en de sitemappen. Bouwt daarna alles
+    opnieuw op.
 
 .PARAMETER DomainSuffix
     Domein dat achter de sitenaam komt om de hostnaam te vormen.
@@ -146,12 +148,19 @@ if ($Reset) {
         }
     }
 
+    # De self-signed certificaten van dit script, en de certificaten die CertPilot
+    # voor dezelfde testsites bij de labo-CA aanvroeg. Zo vertrekt een demo na
+    # -Reset altijd van dezelfde beginsituatie.
+    $labSubjects = @($sites | ForEach-Object { 'CN={0}.{1}' -f $_.Name, $DomainSuffix })
     $labCertificates = @(
         Get-ChildItem -Path $certStorePath |
-            Where-Object { $_.FriendlyName -like ('{0}*' -f $friendlyNamePrefix) }
+            Where-Object {
+                $_.FriendlyName -like ('{0}*' -f $friendlyNamePrefix) -or
+                ($_.Issuer -like '*CertPilot-Lab-CA*' -and $_.Subject -in $labSubjects)
+            }
     )
     foreach ($certificate in $labCertificates) {
-        if ($PSCmdlet.ShouldProcess($certificate.FriendlyName, 'Certificaat verwijderen')) {
+        if ($PSCmdlet.ShouldProcess(('{0} ({1})' -f $certificate.Subject, $certificate.Thumbprint), 'Certificaat verwijderen')) {
             Remove-Item -LiteralPath $certificate.PSPath -DeleteKey
             Write-Verbose ('Certificaat {0} is verwijderd.' -f $certificate.Thumbprint)
         }
