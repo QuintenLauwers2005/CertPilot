@@ -464,3 +464,36 @@ PSScriptAnalyzer gaf 0 bevindingen in `./CertPilot` en `./Lab`. In de tests voer
   - **PSScriptAnalyzer en `param()`:** de regel `PSUseUsingScopeModifierInNewRunspaces` gaf vals alarm bij een scriptblock met `param()` dat rechtstreeks achter `-ScriptBlock` stond. Het scriptblock staat nu eerst in een variabele `$scriptBlock`, zoals in `Get-CPRemoteCertificateData`. Met `-ArgumentList` en `param()` kan een mock het in de tests lokaal uitvoeren; met `$using:` kan dat niet, want dat werkt alleen in een externe sessie.
   - **Container van de CA gestopt:** tijdens de test stond `certpilot-ca` op *Exited (255)*, wellicht na slaapstand of een herstart van de pc. Er was geen herstartbeleid. Opgelost met `docker start certpilot-ca` en `docker update --restart unless-stopped certpilot-ca`.
 - **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.
+
+### Fase D2: de provider Acme.ps1
+
+- **Datum:** 10 november 2026
+- **Wat ik deed:**
+
+Fase D2 van de CertPilot-module is succesvol afgerond en uitgebreid getest met in totaal 159 geslaagde tests en een codedekking van 93,7%, waarbij de nieuwe ACME-providerfunctie Request-CPAcmeCertificate is geïmplementeerd via een gestandaardiseerd provider-patroon dat Posh-ACME dynamisch aanspreekt. Tijdens de praktijktest tegen de lokale step-ca-container werd feilloos een geldig certificaat van 47 dagen aangevraagd en uitgegeven, gebruikmakend van unieke sleutels, een veilig willekeurig PFX-wachtwoord en de volledige certificaatketen (fullchain.pfx). De DNS-01 challenges verliepen via de eerder gebouwde DC1-integratie, waarna het TXT-record na afloop automatisch en correct werd opgeruimd (wat de verwachte NXDOMAIN-status opleverde) en alle gebeurtenissen netjes – en veilig zonder gevoelige waarden – in de logboeken werden vastgelegd.
+
+**Unit-tests (Pester 5.7.1)**
+
+| Testbestand | Aantal tests | Wat getest werd |
+|-------------|--------------|-----------------|
+| `Request-CPAcmeCertificate.Tests.ps1` | 21 | Volgorde van de stappen, nieuwe sleutel en eigen PFX-wachtwoord, bestaand of nieuw account, order die al klaar is, afgekeurde challenge, record dat niet verschijnt, time-out, order die niet geldig wordt, ACME-server onbereikbaar, Posh-ACME ontbreekt, `-WhatIf` |
+| **Hele module** | **159** | **0 mislukt, codedekking 93,7%; elke regel van `Acme.ps1` gedekt** |
+
+PSScriptAnalyzer gaf 0 bevindingen. De tests vervangen alle cmdlets van Posh-ACME door eigen lege versies, omdat Posh-ACME niet op de CI-server staat.
+
+**Echte test tegen step-ca en DC1**
+
+| Controle | Resultaat |
+|----------|-----------|
+| Verloop | Gestart om 15:51:51, record aangemaakt, gevonden bij de eerste poging en opgeruimd, certificaat uitgegeven om 15:52:16 (25 seconden) |
+| Certificaat | `CN=d2-test.certpilot.local`, thumbprint `047D5BE5591ACE93E408634FC053B3EC6F5D554E` |
+| Geldigheid | 10/11/2026 15:50:52 tot 27/12/2026 15:51:52: 47,0 dagen. Dit bevestigt de instelling uit D0. |
+| PFX-bestand | Te openen met het eigen wachtwoord. Bevat de Intermediate CA en het certificaat met `HasPrivateKey = True`. |
+| TXT-record na afloop | `NXDOMAIN`: opgeruimd |
+
+- **Wat misliep:** niets bij de echte test. Wel zag ik in het logbestand van de fouttest uit D1 twee punten na elkaar ("...Help topic.. Verwijder het met de hand."), omdat de foutmelding van Windows al op een punt eindigt. `Remove-CPDnsTxtRecord` haalt dat punt nu weg.
+- **Wat ik leerde:**
+  - **`Submit-OrderFinalize`** wacht zelf tot de order geldig is. Op de autorisaties wacht het niet; dat doet CertPilot.
+  - **Het PFX-wachtwoord** bewaart Posh-ACME in `order.json` als base64. Dat is een codering, geen versleuteling. Het staat wel in mijn profiel, naast de privésleutel `cert.key`.
+  - **`NotBefore`** ligt 1 minuut voor de aanvraag. Zo vangt step-ca kleine klokverschillen op.
+- **Bron:** Mijn eigen testuitvoer en logbestand, broncode van Posh-ACME 4.35.0 (`New-PACertificate.ps1`, `Submit-OrderFinalize.ps1`, `Complete-PAOrder.ps1`), Claude Code.
