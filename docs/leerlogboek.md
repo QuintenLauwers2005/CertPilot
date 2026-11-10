@@ -577,3 +577,74 @@ PSScriptAnalyzer gaf 0 bevindingen in `./CertPilot` en `./Lab`.
   - **De grens van 16 dagen:** waarschuwing-03 had precies 16 dagen en bleef OK, omdat Waarschuwing *minder dan* 16 dagen betekent.
   - **`-Confirm:$false` bij de stappen erbinnen:** zonder dat zou PowerShell bij `-Confirm` ook voor elk TXT-record en elke installatie apart om bevestiging vragen.
 - **Bron:** Mijn eigen testuitvoer, logbestand en rapport, Claude Code.
+
+### CI faalde door Pester 6
+
+- **Datum:** 10 november 2026
+- **Wat misliep:** Lokaal slaagden alle 206 tests, maar op GitHub faalden er 28. De workflow installeerde `Pester -MinimumVersion 5.0`, en dat werd Pester 6.2.0, terwijl ik lokaal met 5.7.1 werk. In Pester 5 voert een aanroep die niet aan het filter van een mock voldoet gewoon het echte commando uit. In Pester 6 geeft zo'n aanroep een fout ("No mock for command 'Test-Path' matched the call"). Vier testbestanden vervingen `Test-Path` alleen voor een bepaald pad, waardoor elke andere `Test-Path` faalde.
+- **Hoe ik het oploste:**
+  - Een standaardmock die het echte commando doorgeeft: `Mock Test-Path { & (Get-Command -Name Test-Path -CommandType Cmdlet) @PesterBoundParameters }`. De eerste poging met de volledige naam `Microsoft.PowerShell.Management\Test-Path` gaf "call depth overflow", omdat Pester ook die naam opvangt.
+  - Vaste versies in de workflow: Pester 5.7.1 en PSScriptAnalyzer 1.25.0, dezelfde als lokaal. De tests werken nu met Pester 5.7.1 en 6.2.0.
+- **Wat ik leerde:** in CI de versies van hulpmiddelen vastleggen, zodat een nieuwe hoofdversie de pipeline niet onverwacht breekt.
+- **Bron:** Uitvoer van GitHub Actions, eigen test met Pester 6.2.0, Claude Code.
+
+### Fase E en F: installeren als aparte stap, en de volledige keten
+
+- **Datum:** 10 november 2026
+- **Wat ik deed:**
+
+Fase E en de volledige ketendemo van Fase F van de CertPilot-module zijn succesvol afgerond en in de praktijk getest: met 221 geslaagde tests, een codedekking van 91,7% en een opgeschoonde architectuur werkt de module in het labo. Tijdens de praktijktest tegen de labomgeving verliep de volledige keten vlekkeloos: na een volledige reset van de 15 testsites op WEB1 toonde de inventarisatie exact de verwachte verdeling (3 Vervallen, 3 Kritiek, 2 Waarschuwing en 7 OK op basis van de minder strenge drempel van 16 dagen), waarna de gefilterde selectie via de opgesplitste pipeline (Invoke-CPCertificateRenewal gevolgd door Install-CPCertificate) feitelijk werd afgehandeld. Alle 6 de kritieke en vervallen certificaten werden achtereenvolgens aangevraagd, op de server geïnstalleerd met geoptimaliseerde sessie-afhandeling, voorzien van bijgewerkte IIS-bindingen, en de oude certificaten werden inclusief hun privésleutels veilig opgeruimd (-DeleteKey), zodat de eindinventarisatie en het gegenereerde exportrapport direct een vlekkeloos en opgeschoond overzicht opleverden.
+
+**Designkeuze: aanvragen en installeren apart**
+
+Ik volgde een zelf opgezocht stappenplan dat aanvragen en installeren in twee publieke stappen splitst. Na D4 deed `Invoke-CPCertificateRenewal` beide. Ik hield de nieuwe indeling om deze redenen:
+
+| | Voor (D4) | Na (fase E) |
+|---|---|---|
+| Aanvragen en installeren | Eén stap | Twee publieke stappen: tussendoor bekijken wat aangevraagd is, of de installatie eerst met `-WhatIf` tonen |
+| Afspraak voor een target | Eén functie `Install-CPIisCertificate` die alles doet | Twee vaste functies: `Get-CPIisBinding` en `Set-CPIisBinding`. Importeren en controleren zijn gedeeld, dus een nieuw doel (zoals RDP) is kleiner. |
+| Sessies | Eén per certificaat | Eén per server |
+| Onbereikbare server | Elk certificaat probeert apart opnieuw | Alle certificaten van die server meteen `Mislukt`, daarna de volgende server |
+| Terugzetten mislukt | Niet apart gemeld | Melding om de bindings met de hand te controleren |
+
+**Wat er bijkwam of veranderde**
+
+| Onderdeel | Wat |
+|-----------|-----|
+| `Targets\IIS.ps1` | `Get-CPIisBinding` en `Set-CPIisBinding` |
+| `Public\Install-CPCertificate.ps1` | Importeren, bindings omzetten, met TLS controleren, terugzetten bij een probleem, en met `-RemoveOldCertificate` het oude certificaat verwijderen als geen binding het nog gebruikt |
+| `Private\Import-CPRemoteCertificate.ps1`, `Test-CPRemoteTlsCertificate.ps1`, `Remove-CPRemoteCertificate.ps1`, `ConvertTo-CPBinding.ps1` | Wat voor elk Windows-doel hetzelfde is |
+| `Public\Invoke-CPCertificateRenewal.ps1` | Vraagt alleen nog aan; resultaat `Aangevraagd` met het nieuwe certificaat erbij |
+| `Remove-CPRemoteCertificate` | Nu met `-DeleteKey`. Voordien bleef de privésleutel van een verwijderd certificaat als los bestand op de server staan; dat geldt nog voor de certificaten die in D3 en D4 vervangen werden. |
+| `Lab\Initialize-CPLab.ps1 -Reset` | Ruimt nu ook de certificaten op die CertPilot voor de testsites bij de labo-CA aanvroeg, zodat een demo altijd van dezelfde beginsituatie vertrekt |
+
+**Unit-tests**
+
+| Testbestand | Aantal tests |
+|-------------|--------------|
+| `IIS.Target.Tests.ps1` | 9 |
+| `RemoteCertificate.Tests.ps1` | 9 |
+| `Install-CPCertificate.Tests.ps1` | 18 |
+| **Hele module** | **221 geslaagd, 0 mislukt, codedekking 91,7%**, met Pester 5.7.1 en 6.2.0 |
+
+**Echte test: de volledige keten na een reset**
+
+```powershell
+$voor | Where-Object Status -in 'Kritiek', 'Vervallen' |
+    Invoke-CPCertificateRenewal -Credential $cred |
+    Install-CPCertificate -Credential $cred -RemoveOldCertificate
+```
+
+| Stap | Resultaat |
+|------|-----------|
+| `Initialize-CPLab.ps1 -Reset` | 15 sites aangemaakt, 0 mislukt |
+| Inventaris voor | 15 certificaten: 3 Vervallen, 3 Kritiek, 2 Waarschuwing, 7 OK |
+| De keten | 6 keer `Geinstalleerd`, `1 binding(s) omgezet, oud certificaat verwijderd` |
+| Inventaris na | 0 Vervallen, 0 Kritiek, 2 Waarschuwing, 13 OK |
+| Rapport | De 6 vernieuwde certificaten op OK, 46 dagen |
+
+- **Wat misliep:**
+  - **Mijn hulpfunctie `R`:** bij het aanpassen van de tests gebruikte Claude Code een hulpfunctie `R`. Dat is in PowerShell al een alias voor `Invoke-History`, en een alias gaat voor op een functie. Er werd niets aangepast.
+  - **Een te strenge test:** een test zocht de tekst `Install-CP` in `Invoke-CPCertificateRenewal`, maar die staat er terecht in de help. De test kijkt nu naar de echte aanroepen, via de syntaxboom (AST) van de functie.
+  - **`ParserError` bij de demo:** de eerste regel van de keten eindigde op `|` en werd apart uitgevoerd. Alles in een keer plakken loste het op.
+- **Bron:** Mijn eigen testuitvoer en rapport, zelf opgezocht stappenplan, Claude Code.
