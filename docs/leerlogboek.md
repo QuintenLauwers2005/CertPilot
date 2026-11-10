@@ -648,3 +648,22 @@ $voor | Where-Object Status -in 'Kritiek', 'Vervallen' |
   - **Een te strenge test:** een test zocht de tekst `Install-CP` in `Invoke-CPCertificateRenewal`, maar die staat er terecht in de help. De test kijkt nu naar de echte aanroepen, via de syntaxboom (AST) van de functie.
   - **`ParserError` bij de demo:** de eerste regel van de keten eindigde op `|` en werd apart uitgevoerd. Alles in een keer plakken loste het op.
 - **Bron:** Mijn eigen testuitvoer en rapport, zelf opgezocht stappenplan, Claude Code.
+
+## Het MVP afwerken
+
+### Stap 1: Servers uit de configuratie
+
+- **Datum:** 10 november 2026
+- **Waarom:** bij het nakijken van mijn MVP-lijst bleek dat het configuratiebestand een sleutel `Servers` had, maar dat geen enkele functie die gebruikte. MVP-punt 1 belooft een configuratiebestand voor servers en drempelwaarden.
+- **Wat ik deed:**
+
+De functionaliteit van Get-CPCertificateInventory.ps1 is succesvol bijgewerkt en uitgebreid met 5 nieuwe unit tests, waardoor -ComputerName voortaan optioneel is geworden en servers nu automatisch uit het configuratiebestand worden gehaald als er geen worden opgegeven. Tijdens de praktijktest laadde de functie de serverlijst vlekkeloos uit CertPilot.psd1, wat resulteerde in de verwachte inventarisatie van 2 Waarschuwing en 13 OK, terwijl een lege pipeline-invoer zoals ontworpen netjes werd opgevangen met een duidelijke waarschuwing dat er niets wordt geïnventariseerd.
+
+| Test | Resultaat |
+|------|-----------|
+| `Get-CPCertificateInventory -Credential $cred -Verbose` | `VERBOSE: Servers uit ...\CertPilot\Config\CertPilot.psd1`, 15 certificaten: 13 OK, 2 Waarschuwing |
+| `@() \| Get-CPCertificateInventory -Credential $cred` | `WARNING: Geen servers ontvangen via de pipeline; er is niets geinventariseerd.` |
+| Unit-tests | 226 geslaagd, 0 mislukt, codedekking 91,8%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuze:** een lege pipeline valt bewust niet terug op de configuratie. Stuur ik servers door een filter dat niets overhoudt, dan zou CertPilot anders onverwacht alle servers uit de configuratie bevragen. `$MyInvocation.ExpectingInput` vertelt de functie of ze in een pipeline staat.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
