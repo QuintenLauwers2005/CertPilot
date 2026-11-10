@@ -199,6 +199,10 @@ Describe 'Install-CPIisCertificate' {
     Context 'het scriptblok dat de bindings omzet, lokaal uitgevoerd' {
         BeforeEach {
             $script:commits = 0
+            # Pester 6 voert een aanroep die niet aan een filter voldoet niet meer zelf uit; deze mocks geven ze door.
+            Mock Import-Module { & (Get-Command -Name Import-Module -CommandType Cmdlet) @PesterBoundParameters }
+            Mock Test-Path { & (Get-Command -Name Test-Path -CommandType Cmdlet) @PesterBoundParameters }
+            Mock Remove-Item { & (Get-Command -Name Remove-Item -CommandType Cmdlet) @PesterBoundParameters }
             Mock Import-Module -ParameterFilter { $Name -eq 'IISAdministration' } { }
             # Voert alleen het switch- en remove-scriptblok echt uit, met de nagebootste ServerManager.
             Mock Invoke-Command -RemoveParameterType Session -ParameterFilter { $ScriptBlock.ToString() -match 'CertPilot:(switch|remove)' } { & $ScriptBlock @ArgumentList }

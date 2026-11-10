@@ -39,6 +39,8 @@ Describe 'Invoke-CPCertificateRenewal' {
         $script:adminCredential = New-Object System.Management.Automation.PSCredential ('CERTPILOT\admin', (ConvertTo-SecureString 'x' -AsPlainText -Force))
 
         Mock Write-CPLog -ModuleName CertPilot { }
+        # Pester 6 voert een aanroep die niet aan een filter voldoet niet meer zelf uit; deze mock geeft ze door.
+        Mock Test-Path -ModuleName CertPilot { & (Get-Command -Name Test-Path -CommandType Cmdlet) @PesterBoundParameters }
         Mock Test-Path -ModuleName CertPilot -ParameterFilter { $LiteralPath -like '*Config\CertPilot.psd1' } { $false }
         Mock Request-CPAcmeCertificate -ModuleName CertPilot {
             $script:requested.Add($DnsName[0])

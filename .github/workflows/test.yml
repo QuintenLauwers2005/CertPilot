@@ -9,8 +9,12 @@ jobs:
       - name: PSScriptAnalyzer en Pester
         shell: pwsh
         run: |
-          Install-Module Pester -MinimumVersion 5.0 -Force -SkipPublisherCheck -Scope CurrentUser
-          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          # Vaste versies, dezelfde als lokaal: een nieuwe versie mag CI niet onverwacht breken.
+          # (Pester 6 gaf anders 28 fouten; de tests werken intussen met 5.7.1 en 6.2.0.)
+          Install-Module Pester -RequiredVersion 5.7.1 -Force -SkipPublisherCheck -Scope CurrentUser
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser
+          Import-Module Pester -RequiredVersion 5.7.1
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
           $analysis = './CertPilot', './Lab' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse }
           $analysis | Format-Table -AutoSize
           $config = New-PesterConfiguration
