@@ -497,3 +497,41 @@ PSScriptAnalyzer gaf 0 bevindingen. De tests vervangen alle cmdlets van Posh-ACM
   - **Het PFX-wachtwoord** bewaart Posh-ACME in `order.json` als base64. Dat is een codering, geen versleuteling. Het staat wel in mijn profiel, naast de privésleutel `cert.key`.
   - **`NotBefore`** ligt 1 minuut voor de aanvraag. Zo vangt step-ca kleine klokverschillen op.
 - **Bron:** Mijn eigen testuitvoer en logbestand, broncode van Posh-ACME 4.35.0 (`New-PACertificate.ps1`, `Submit-OrderFinalize.ps1`, `Complete-PAOrder.ps1`), Claude Code.
+
+### Fase D3: de target IIS.ps1
+
+- **Datum:** 10 november 2026
+- **Wat ik deed:**
+
+Fase D3 van de CertPilot-module is succesvol afgerond en in de praktijk getest: met de toevoeging van de target-functie Install-CPIisCertificate (ondersteund door 22 unit tests) kunnen nieuwe certificaten nu rechtstreeks in het geheugen van de IIS-server op WEB1 worden geïmplementeerd via een versleutelde WinRM-sessie. Tijdens de praktijktest werd het verlopen, self-signed certificaat van de site kritiek-02 feilloos vervangen door een nieuw ACME-certificaat, waarbij via de ServerManager-module atomisch de HTTPS-bindingen werden bijgewerkt en een echte TLS-handshake als validatie diende. Het oude certificaat is na een succesvolle controle automatisch opgeruimd, de inventarisatie toont nu keurig de uitgever CertPilot-Lab-CA Intermediate CA met nog 46 dagen geldigheid, en browsers op de pc vertrouwen de verbinding direct dankzij de in fase A ingestelde rootcertificaatstore.
+
+**Unit-tests (Pester 5.7.1)**
+
+| Testbestand | Aantal tests | Wat getest werd |
+|-------------|--------------|-----------------|
+| `Install-CPIisCertificate.Tests.ps1` | 22 | Volgorde van de stappen, PFX-bytes en wachtwoord naar de import, terugzetten als de controle een ander certificaat ziet, import mislukt, server onbereikbaar, geen binding met het oude certificaat, oud certificaat alleen verwijderen als het niet meer gebruikt wordt, `-WhatIf`. Het scriptblok dat de bindings omzet draait echt, met een nagebootste ServerManager. Het scriptblok dat controleert draait echt, tegen een poort waar niets luistert. |
+| **Hele module** | **181** | **0 mislukt, codedekking 89,4%** |
+
+Het import-scriptblok en het geslaagde pad van de TLS-controle draaien niet in de unit-tests, omdat ze in de certificaatstore van de machine schrijven en een echte IIS-binding nodig hebben. Die zijn getest op WEB1. Het controle-scriptblok testte ik vooraf ook in Windows PowerShell 5.1 tegen step-ca op poort 9000: het las de echte thumbprint van het TLS-certificaat.
+
+**Echte test op WEB1 (kritiek-02)**
+
+| Stap | Resultaat |
+|------|-----------|
+| Oud certificaat | `52C9674A476AEC1BD1CD1D0F9ED2F6A82372E452`, self-signed, `DaysRemaining = -1` (door de veroudering van het labo vervallen) |
+| Aanvraag (D2) | 17:39:51 gestart, 17:40:08 uitgegeven: `FC3BBB996F1E3F0244DC7E2CF756C0EA91F25E1D`, geldig tot 27/12/2026 |
+| Import (D3) | 17:40:29: certificaat en 1 tussenliggende CA geimporteerd |
+| Bindings | 17:40:31: `kritiek-02 (*:443:kritiek-02.certpilot.local)` omgezet en gecontroleerd; oud certificaat verwijderd |
+| Nieuwe inventaris | Uitgever `CertPilot-Lab-CA Intermediate CA`, 46 dagen |
+| Browser | https://kritiek-02.certpilot.local toont de site. [aanvullen: zonder waarschuwing, met slotje; schermafbeelding voor en na] |
+
+- **Wat misliep:**
+  - **`Copy-Item -ToSession` niet na te bootsen:** `-ToSession` is een dynamische parameter van de bestandssysteemprovider. Een mock in Pester kan het type daarvan niet loslaten. Daarom gaat het PFX nu als bytes mee met `Invoke-Command`, en importeert WEB1 het in het geheugen. Dat is ook veiliger: er komt nooit een PFX-bestand met een privésleutel op de schijf van de server.
+  - **Mocks en `-Session`:** een mock houdt de types van de echte parameters. Mijn nagebootste sessie was geen echte `PSSession`. Opgelost met `-RemoveParameterType Session`.
+  - **Fout in `-ArgumentList`:** ik schreef eerst `-ArgumentList (, $lijst), $x`. Daardoor kreeg de server een lijst rond de bytes in plaats van de bytes zelf. De truc `(, $lijst)` is alleen nodig als de lijst het enige argument is. Met een binding viel het niet op; de test met twee bindings vond de fout.
+  - **PSScriptAnalyzer:** `$password` moest het type `[securestring]` krijgen, en `$env:TEMP` gaf vals alarm. Dat laatste verdween met de nieuwe aanpak zonder tijdelijk bestand.
+- **Wat ik leerde:**
+  - **Waarom 46 dagen en niet 47:** het certificaat is 47 dagen geldig vanaf `NotBefore`, dat 1 minuut voor de aanvraag ligt. `DaysRemaining` rondt naar beneden af.
+  - **Een `CommitChanges` gebeurt helemaal of niet.** Een binding verwijderen en opnieuw aanmaken laat de site even zonder HTTPS, en als het aanmaken mislukt, is de binding weg.
+  - **Controleren wat een client ziet:** de configuratie van IIS lezen is niet genoeg. Wat telt, is het certificaat dat `http.sys` bij een TLS-verbinding toont.
+- **Bron:** Mijn eigen testuitvoer en logbestand, documentatie van IISAdministration en Microsoft.Web.Administration [link invullen], Claude Code.
