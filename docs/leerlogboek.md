@@ -535,3 +535,45 @@ Het import-scriptblok en het geslaagde pad van de TLS-controle draaien niet in d
   - **Een `CommitChanges` gebeurt helemaal of niet.** Een binding verwijderen en opnieuw aanmaken laat de site even zonder HTTPS, en als het aanmaken mislukt, is de binding weg.
   - **Controleren wat een client ziet:** de configuratie van IIS lezen is niet genoeg. Wat telt, is het certificaat dat `http.sys` bij een TLS-verbinding toont.
 - **Bron:** Mijn eigen testuitvoer en logbestand, documentatie van IISAdministration en Microsoft.Web.Administration [link invullen], Claude Code.
+
+### Fase D4: Invoke-CPCertificateRenewal
+
+- **Datum:** 10 november 2026
+- **Wat ik deed:**
+
+Fase D4 markeert de voltooiing van het volledige CertPilot-MVP, waarbij met de publieke orkestratiefunctie Invoke-CPCertificateRenewal en de optionele configuratie-uitbreiding alle losse onderdelen samenkomen tot een volledig geautomatiseerde beheercyclus. Tijdens de praktijktest in de labomgeving werden certificaten op basis van status en urgentie feilloos geïnventariseerd, gefilterd en vernieuwd via de gekoppelde ACME- en IIS-providers, waarbij de webserver automatisch werd voorzien van nieuwe bindingen en oude certificaten veilig werden opgeruimd. De gegenereerde rapportages en logboeken bevestigen hiermee dat het volledige proces – van DNS-challenge tot automatische uitgifte en installatie – nu volledig operationeel en betrouwbaar is.
+
+**Wat er bijkwam**
+
+| Onderdeel | Wat |
+|-----------|-----|
+| `Public\Invoke-CPCertificateRenewal.ps1` | Kiest de certificaten met status Waarschuwing, Kritiek of Vervallen, de meest dringende eerst, en vernieuwt ze met `Request-CPAcmeCertificate` (D2) en `Install-CPIisCertificate` (D3). Een fout stopt de rest niet. Geeft per certificaat een `CertPilot.RenewalResult` met `Vernieuwd`, `Mislukt`, `Overgeslagen` of `Gesimuleerd`. |
+| Configuratie | Optioneel blok `Acme` met `DirectoryUrl`, `DnsZone` en `DnsServer`. Wie alleen inventariseert, heeft het niet nodig. |
+| Manifest | `Invoke-CPCertificateRenewal` geexporteerd |
+
+**Unit-tests (Pester 5.7.1)**
+
+| Testbestand | Aantal tests |
+|-------------|--------------|
+| `Invoke-CPCertificateRenewal.Tests.ps1` | 18 |
+| `Import-CPConfiguration.Tests.ps1` | 31 (7 nieuw voor het blok `Acme`) |
+| **Hele module** | **206 geslaagd, 0 mislukt, codedekking 91,0%** |
+
+PSScriptAnalyzer gaf 0 bevindingen in `./CertPilot` en `./Lab`.
+
+**Echte test op WEB1, met de drempels 7 en 16 uit mijn eigen `CertPilot.psd1`**
+
+| Stap | Resultaat |
+|------|-----------|
+| Inventaris en status | 15 certificaten: 4 Vervallen, 2 Kritiek, 1 Waarschuwing, 8 OK |
+| `-WhatIf` | 7 certificaten `Gesimuleerd`, van -95 tot 9 dagen. Er veranderde niets. |
+| `-Status Vervallen -RemoveOldCertificate` | vervallen-03, vervallen-01, vervallen-02 en kritiek-01: 4 keer `Vernieuwd`, `1 binding(s) omgezet, oud certificaat verwijderd` |
+| Log | `Vernieuwing gestart voor 4 certificaat/certificaten` (18:07:49), `Vernieuwing klaar: 4 Vernieuwd` (18:08:23) |
+| Rapport na afloop | De 4 vernieuwde certificaten en kritiek-02 uit D3 staan op OK, 46 dagen, uitgever `CertPilot-Lab-CA Intermediate CA` |
+
+- **Wat misliep:** de samenvatting in het log gebruikte eerst `Group-Object`, dat de groepen niet in een vaste volgorde teruggeeft. Een test verwachtte "2 Vernieuwd, 1 Mislukt" en faalde. De volgorde ligt nu vast: Vernieuwd, Mislukt, Overgeslagen, Gesimuleerd.
+- **Wat ik leerde:**
+  - **Snelheid:** 4 certificaten in 34 seconden. De eerste aanvraag is trager, omdat Posh-ACME dan de server en het account instelt.
+  - **De grens van 16 dagen:** waarschuwing-03 had precies 16 dagen en bleef OK, omdat Waarschuwing *minder dan* 16 dagen betekent.
+  - **`-Confirm:$false` bij de stappen erbinnen:** zonder dat zou PowerShell bij `-Confirm` ook voor elk TXT-record en elke installatie apart om bevestiging vragen.
+- **Bron:** Mijn eigen testuitvoer, logbestand en rapport, Claude Code.
