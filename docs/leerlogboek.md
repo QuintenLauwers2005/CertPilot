@@ -420,3 +420,47 @@ Posh-ACME bewaart de bestanden in mijn profiel, onder `%LOCALAPPDATA%\Posh-ACME\
   - De portproxy en de firewallregel `CertPilot CA (labo)` verwijderen. Ze werken niet, maar staan er nog.
   - `dc1-credential.xml` blijft staan voor fase D, buiten de repository. In een echte omgeving zou ik een apart account in DnsAdmins gebruiken in plaats van de domeinbeheerder. [beslissen]
 - **Bron:** Opdracht fase C, Claude Code, documentatie van simple-acme (simple-acme.com: projectgeschiedenis, DNS-validatie, scriptvalidatie, IIS-installatie, automatisch vernieuwen, instellingen en CLI), releases van win-acme op GitHub, mijn eigen testuitvoer.
+
+### Fase D0: beslissingen voor het vernieuwen
+
+- **Datum:** 9 november 2026
+- **Wat ik besliste:**
+  - **Geldigheid van 47 dagen in step-ca.** Het CA/Browser Forum keurde in april 2025 ballot SC-081 goed. Daarmee daalt de maximale geldigheid van publieke TLS-certificaten naar 200 dagen (15 maart 2026), 100 dagen (15 maart 2027) en 47 dagen (15 maart 2029). Met 47 dagen test ik CertPilot tegen de situatie waar elke organisatie naartoe moet. Ingesteld met `step ca provisioner update acme --x509-default-dur=1128h --x509-max-dur=1128h`, gevolgd door een herstart van de container.
+  - **Drempels: `CriticalDays = 7`, `WarningDays = 16`.** Met 30 dagen zou een certificaat van 47 dagen al na 17 dagen op Waarschuwing staan. 16 dagen is ongeveer een derde van 47 dagen: vanaf dan vernieuwt CertPilot. Aangepast in `CertPilot.example.psd1`. De ingebouwde standaard van 7 en 30 dagen blijft voor wie geen configuratie heeft.
+  - **De stappen van ACME zelf aansturen** met de bouwstenen van Posh-ACME: `New-PAOrder`, `Get-PAAuthorization`, `Get-KeyAuthorization`, `Send-ChallengeAck`, `Submit-OrderFinalize` en `Complete-PAOrder`. Zo kan CertPilot tussen de stappen zijn eigen DNS-code op DC1 uitvoeren. Het ACME-protocol zelf schrijven (ondertekende verzoeken, nonces) zou veel werk zijn zonder meerwaarde.
+  - **Indeling van fase D:** D1 voor DNS (`Private`), D2 voor de provider (`Providers\Acme.ps1`), D3 voor de installatie in IIS (`Targets\IIS.ps1`) en D4 voor de publieke functie `Invoke-CPCertificateRenewal`. De lege mappen `Providers` en `Targets` in de module waren daar al voor bedoeld. Een andere CA of een ander doel wordt dan een nieuw bestand, zonder dat de rest verandert.
+- **Bron:** CA/Browser Forum, ballot SC-081v3 [officiele link invullen]; DNSimple, "SSL Certificate Validity Changes (2026 - 2029)"; Claude Code.
+
+### Fase D1: DNS-01 op DC1
+
+- **Datum:** 10 november 2026
+- **Wat ik deed:**
+
+Fase D1 van de CertPilot-module is succesvol afgerond en in de praktijk bewezen: de vier nieuwe private DNS-functies (Get-CPDnsNodeName, Add-CPDnsTxtRecord, Remove-CPDnsTxtRecord en Wait-CPDnsTxtRecord) werken vlekkeloos samen via PowerShell Remoting op DC1 om ACME DNS-01 challenges af te handelen. Tijdens de testreeks werd het TXT-record correct aangemaakt op DC1 en binnen één poging opgemerkt door de wachtfunctie, waarna de Docker-container certpilot-ca via nslookup de aanwezigheid ervan kon bevestigen. Vervolgens bewees het systeem zijn robuustheid door bij een tweede aanmaakpoging netjes te melden dat het record al bestond, en bij een opruimactie gecontroleerd te eindigen met een verwachte TimeoutException toen het verwijderde record niet meer werd gevonden. De logboeken lieten zien dat alle acties keurig worden geregistreerd zonder ooit de gevoelige challenge-waarden prijs te geven, terwijl de extra fouttest met een niet-bestaande server aantoonde dat aanmaakfouten hard worden gegooid en opruimfouten als een zachte waarschuwing worden opgevangen om het proces niet te verstoren.
+
+**Unit-tests (Pester 5.7.1)**
+
+| Testbestand | Aantal tests |
+|-------------|--------------|
+| `Get-CPDnsNodeName.Tests.ps1` | 7 |
+| `Add-CPDnsTxtRecord.Tests.ps1` | 9 |
+| `Remove-CPDnsTxtRecord.Tests.ps1` | 6 |
+| `Wait-CPDnsTxtRecord.Tests.ps1` | 8 |
+| **Hele module** | **138 geslaagd, 0 mislukt, codedekking 92,3%** |
+
+PSScriptAnalyzer gaf 0 bevindingen in `./CertPilot` en `./Lab`. In de tests voert een mock van `Invoke-Command` het echte scriptblock lokaal uit, met nagebootste DNS-cmdlets. Zo is ook de code getest die op DC1 draait.
+
+**Echte test tegen DC1**
+
+| Test | Resultaat in het logbestand |
+|------|-----------------------------|
+| Aanmaken | `TXT-record _acme-challenge.d1-test.certpilot.local op 192.168.56.10: Aangemaakt` |
+| Nog eens aanmaken | `... op 192.168.56.10: Bestond al` |
+| Verwijderen | `... op 192.168.56.10: 1 verwijderd` |
+| Aanmaken op 192.168.56.99 | `[Error] ... kon niet aangemaakt worden op 192.168.56.99: Connecting to remote server 192.168.56.99 failed ...` |
+| Verwijderen op 192.168.56.99 | `[Warning] ... kon niet verwijderd worden van 192.168.56.99: ...` |
+
+- **Wat misliep:**
+  - **PSScriptAnalyzer en `param()`:** de regel `PSUseUsingScopeModifierInNewRunspaces` gaf vals alarm bij een scriptblock met `param()` dat rechtstreeks achter `-ScriptBlock` stond. Het scriptblock staat nu eerst in een variabele `$scriptBlock`, zoals in `Get-CPRemoteCertificateData`. Met `-ArgumentList` en `param()` kan een mock het in de tests lokaal uitvoeren; met `$using:` kan dat niet, want dat werkt alleen in een externe sessie.
+  - **Container van de CA gestopt:** tijdens de test stond `certpilot-ca` op *Exited (255)*, wellicht na slaapstand of een herstart van de pc. Er was geen herstartbeleid. Opgelost met `docker start certpilot-ca` en `docker update --restart unless-stopped certpilot-ca`.
+- **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.

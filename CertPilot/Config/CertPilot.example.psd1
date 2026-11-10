@@ -12,8 +12,13 @@
     # Minder dan CriticalDays dagen geldig: Kritiek.
     # Minder dan WarningDays dagen geldig: Waarschuwing.
     # CriticalDays moet kleiner zijn dan WarningDays. Beide tussen 1 en 3650.
+    #
+    # Afgestemd op certificaten van 47 dagen, de maximale geldigheid vanaf maart
+    # 2029 (CA/Browser Forum, ballot SC-081). WarningDays = 16 is ongeveer een
+    # derde van 47 dagen: vanaf dan vernieuwt CertPilot. Gebruik je langer geldige
+    # certificaten, zoals de oude 90 dagen, dan passen 7 en 30 beter.
     CriticalDays = 7
-    WarningDays  = 30
+    WarningDays  = 16
 
     # Mappen voor het logbestand en de rapporten. Ze worden aangemaakt als ze ontbreken.
     LogPath      = '..\logs'
