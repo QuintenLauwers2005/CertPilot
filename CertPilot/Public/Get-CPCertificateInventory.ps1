@@ -16,10 +16,20 @@ function Get-CPCertificateInventory {
     .PARAMETER ComputerName
         Een of meer servers om te inventariseren. Aanvaardt ook pipeline-invoer, en
         objecten met een eigenschap Name of DNSHostName, zoals die van Get-ADComputer.
+        Zonder deze parameter komen de servers uit Servers in de configuratie.
 
     .PARAMETER Credential
         Account om mee aan te melden op de servers. Zonder deze parameter wordt het
         huidige account gebruikt.
+
+    .PARAMETER ConfigurationPath
+        Een configuratiebestand, voor Servers als -ComputerName ontbreekt.
+        Standaard Config\CertPilot.psd1 in de module.
+
+    .EXAMPLE
+        Get-CPCertificateInventory -Credential $cred
+
+        Inventariseert de servers uit de configuratie.
 
     .EXAMPLE
         Get-CPCertificateInventory -ComputerName WEB1
@@ -47,14 +57,17 @@ function Get-CPCertificateInventory {
     [CmdletBinding()]
     [OutputType('CertPilot.CertificateInventoryItem')]
     param(
-        [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Parameter(Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName)]
         [Alias('Name', 'DNSHostName')]
         [ValidateNotNullOrEmpty()]
         [string[]]$ComputerName,
 
         [System.Management.Automation.PSCredential]
         [System.Management.Automation.Credential()]
-        $Credential = [System.Management.Automation.PSCredential]::Empty
+        $Credential = [System.Management.Automation.PSCredential]::Empty,
+
+        [ValidateNotNullOrEmpty()]
+        [string]$ConfigurationPath
     )
 
     begin {
@@ -70,6 +83,30 @@ function Get-CPCertificateInventory {
     }
 
     end {
+        if ($servers.Count -eq 0) {
+            # Een lege pipeline, bijvoorbeeld een filter dat niets overhield, mag niet
+            # stilletjes alle servers uit de configuratie bevragen.
+            if ($MyInvocation.ExpectingInput) {
+                Write-Warning 'Geen servers ontvangen via de pipeline; er is niets geinventariseerd.'
+                return
+            }
+
+            $configurationParameters = @{}
+            if ($PSBoundParameters.ContainsKey('ConfigurationPath')) {
+                $configurationParameters.Path = $ConfigurationPath
+            }
+            try {
+                $configuration = Import-CPConfiguration @configurationParameters
+            }
+            catch {
+                throw ('Geef -ComputerName op, of zet Servers in de configuratie. {0}' -f $_.Exception.Message)
+            }
+            Write-Verbose ('Servers uit {0}' -f $configuration.Path)
+            foreach ($name in $configuration.Servers) {
+                $servers.Add($name)
+            }
+        }
+
         $targets = @($servers | Sort-Object -Unique)
         Write-CPLog -Message ('Inventaris gestart voor {0} server(s): {1}' -f $targets.Count, ($targets -join ', '))
 

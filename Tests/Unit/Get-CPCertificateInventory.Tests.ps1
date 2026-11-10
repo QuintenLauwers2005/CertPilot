@@ -67,6 +67,43 @@ Describe 'Get-CPCertificateInventory' {
         $items[0].DaysRemaining | Should -BeIn 64, 65
     }
 
+    Context 'servers uit de configuratie' {
+        It 'neemt Servers uit de configuratie zonder -ComputerName' {
+            $configPath = 'TestDrive:\CertPilot.psd1'
+            Set-Content -Path $configPath -Value "@{ Servers = @('WEB1', 'WEB2'); CriticalDays = 7; WarningDays = 16; LogPath = 'logs'; ReportPath = 'rapporten' }"
+            $null = Get-CPCertificateInventory -ConfigurationPath $configPath
+            Should -Invoke Get-CPRemoteCertificateData -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { ($ComputerName -join ',') -eq 'WEB1,WEB2' }
+        }
+
+        It 'gebruikt Config\CertPilot.psd1 als er geen -ConfigurationPath is' {
+            Mock Import-CPConfiguration -ModuleName CertPilot { [PSCustomObject]@{ Path = 'Config\CertPilot.psd1'; Servers = [string[]]@('192.168.56.20') } }
+            $null = Get-CPCertificateInventory
+            Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('Path') }
+            Should -Invoke Get-CPRemoteCertificateData -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $ComputerName -contains '192.168.56.20' }
+        }
+
+        It 'laat -ComputerName voorgaan, en leest dan geen configuratie' {
+            Mock Import-CPConfiguration -ModuleName CertPilot { }
+            $null = Get-CPCertificateInventory -ComputerName 'WEB9'
+            Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 0
+        }
+
+        It 'geeft een duidelijke fout zonder -ComputerName en zonder configuratie' {
+            { Get-CPCertificateInventory -ConfigurationPath 'TestDrive:\bestaatniet.psd1' } |
+                Should -Throw -ExpectedMessage 'Geef -ComputerName op, of zet Servers in de configuratie. Configuratiebestand niet gevonden*'
+            Should -Invoke Get-CPRemoteCertificateData -ModuleName CertPilot -Times 0
+        }
+
+        It 'bevraagt niets bij een lege pipeline, ook niet de servers uit de configuratie' {
+            Mock Import-CPConfiguration -ModuleName CertPilot { [PSCustomObject]@{ Path = 'x'; Servers = [string[]]@('WEB1') } }
+            $result = @(@() | Get-CPCertificateInventory -WarningVariable warnings -WarningAction SilentlyContinue)
+            $result | Should -HaveCount 0
+            "$warnings" | Should -BeLike '*Geen servers ontvangen via de pipeline*'
+            Should -Invoke Get-CPRemoteCertificateData -ModuleName CertPilot -Times 0
+            Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 0
+        }
+    }
+
     It 'logt het begin, het einde en het aantal certificaten' {
         Get-CPCertificateInventory -ComputerName 'WEB1', 'WEB2' | Out-Null
         Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -like 'Inventaris gestart voor 2 server(s): WEB1, WEB2' }
