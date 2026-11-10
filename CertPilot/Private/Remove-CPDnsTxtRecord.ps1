@@ -79,7 +79,8 @@ function Remove-CPDnsTxtRecord {
         Write-CPLog -Level Info -Message ('TXT-record {0} op {1}: {2} verwijderd' -f $RecordName, $DnsServer, $removed)
     }
     catch {
-        $message = 'TXT-record {0} kon niet verwijderd worden van {1}: {2}. Verwijder het met de hand.' -f $RecordName, $DnsServer, $_.Exception.Message
+        # TrimEnd: de foutmelding van Windows eindigt vaak al op een punt.
+        $message = 'TXT-record {0} kon niet verwijderd worden van {1}: {2}. Verwijder het met de hand.' -f $RecordName, $DnsServer, $_.Exception.Message.TrimEnd('.')
         Write-CPLog -Level Warning -Message $message
         Write-Warning $message
     }
