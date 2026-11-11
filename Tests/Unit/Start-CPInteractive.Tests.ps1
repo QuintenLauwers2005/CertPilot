@@ -1,0 +1,159 @@
+BeforeAll {
+    Import-Module "$PSScriptRoot\..\..\CertPilot\CertPilot.psd1" -Force
+
+    function New-StatusItem([string]$Name, [int]$Days, [string]$Status) {
+        [PSCustomObject]@{
+            PSTypeName = 'CertPilot.CertificateInventoryItem'; ComputerName = 'WEB1'; Subject = "CN=$Name"
+            Thumbprint = 'A' * 40; DaysRemaining = $Days; Sites = [string[]]@($Name); Status = $Status
+        }
+    }
+}
+
+AfterAll {
+    Remove-Module CertPilot -ErrorAction SilentlyContinue
+}
+
+Describe 'Start-CPInteractive' {
+    BeforeEach {
+        # De antwoorden die "de gebruiker" na elkaar intypt.
+        $script:answers = New-Object System.Collections.Generic.Queue[string]
+        function Set-Answers([string[]]$Values) { $script:answers.Clear(); foreach ($v in $Values) { $script:answers.Enqueue($v) } }
+
+        $script:adminCredential = New-Object System.Management.Automation.PSCredential ('CERTPILOT\admin', (ConvertTo-SecureString 'x' -AsPlainText -Force))
+        $script:status = @(
+            New-StatusItem -Name 'ok-01' -Days 35 -Status 'OK'
+            New-StatusItem -Name 'kritiek-01' -Days 3 -Status 'Kritiek'
+        )
+
+        Mock Read-Host -ModuleName CertPilot { if ($script:answers.Count -gt 0) { $script:answers.Dequeue() } else { $null } }
+        Mock Write-Host -ModuleName CertPilot { }
+        Mock Out-Host -ModuleName CertPilot { }
+        Mock Write-CPLog -ModuleName CertPilot { }
+        Mock Invoke-Item -ModuleName CertPilot { }
+        Mock Get-Credential -ModuleName CertPilot { $script:adminCredential }
+        Mock Import-CPConfiguration -ModuleName CertPilot { [PSCustomObject]@{ Servers = [string[]]@('WEB1'); ReportPath = 'C:\rapporten' } }
+        Mock Get-CPCertificateInventory -ModuleName CertPilot { $script:status }
+        Mock Test-CPCertificateExpiry -ModuleName CertPilot { process { $InputObject } }
+        Mock Export-CPReport -ModuleName CertPilot { [System.IO.FileInfo]'C:\rapporten\r.csv'; [System.IO.FileInfo]'C:\rapporten\r.html' }
+        Mock Invoke-CPCertificateRenewal -ModuleName CertPilot { process { [PSCustomObject]@{ PSTypeName = 'CertPilot.RenewalResult'; Result = 'Aangevraagd'; Subject = $InputObject.Subject } } }
+        Mock Install-CPCertificate -ModuleName CertPilot { process { [PSCustomObject]@{ PSTypeName = 'CertPilot.InstallResult'; Result = 'Geinstalleerd'; Subject = $InputObject.Subject } } }
+    }
+
+    It 'is een publieke functie met help en voorbeelden' {
+        @((Get-Help Start-CPInteractive).Examples.Example).Count | Should -BeGreaterOrEqual 3
+    }
+
+    It 'stopt met keuze 0 en geeft niets terug in de pipeline' {
+        Set-Answers '0'
+        $output = Start-CPInteractive -Credential $adminCredential
+        $output | Should -BeNullOrEmpty
+        Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Menu gesloten' }
+    }
+
+    It 'stopt ook als er geen invoer meer komt, in plaats van eindeloos te herhalen' {
+        Set-Answers @()
+        { Start-CPInteractive -Credential $adminCredential } | Should -Not -Throw
+        Should -Invoke Read-Host -ModuleName CertPilot -Times 1 -Exactly
+    }
+
+    It 'vraagt het account een keer als het niet is meegegeven' {
+        Set-Answers '1', '1', '0'
+        Start-CPInteractive
+        Should -Invoke Get-Credential -ModuleName CertPilot -Times 1 -Exactly
+        Should -Invoke Get-CPCertificateInventory -ModuleName CertPilot -Times 2 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\admin' }
+    }
+
+    It 'stopt meteen met een duidelijke fout als de configuratie niet klopt' {
+        Mock Import-CPConfiguration -ModuleName CertPilot { throw 'Configuratiebestand niet gevonden: x' }
+        { Start-CPInteractive -Credential $adminCredential } | Should -Throw -ExpectedMessage 'Configuratiebestand niet gevonden*'
+        Should -Invoke Read-Host -ModuleName CertPilot -Times 0
+    }
+
+    It 'geeft -ConfigurationPath door aan de functies' {
+        Set-Answers '1', '0'
+        Start-CPInteractive -Credential $adminCredential -ConfigurationPath 'C:\test.psd1'
+        Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Path -eq 'C:\test.psd1' }
+        Should -Invoke Get-CPCertificateInventory -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $ConfigurationPath -eq 'C:\test.psd1' }
+    }
+
+    Context 'keuze 1 en 2' {
+        It 'keuze 1 haalt inventaris en status op' {
+            Set-Answers '1', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Get-CPCertificateInventory -ModuleName CertPilot -Times 1 -Exactly
+            Should -Invoke Test-CPCertificateExpiry -ModuleName CertPilot -Times 1
+        }
+
+        It 'keuze 2 maakt het rapport en opent de HTML' {
+            Set-Answers '2', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Export-CPReport -ModuleName CertPilot -Times 1
+            Should -Invoke Invoke-Item -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'C:\rapporten\r.html' }
+        }
+
+        It 'bewaart de inventaris: keuze 1 en daarna 2 bevraagt de servers maar een keer' {
+            Set-Answers '1', '2', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Get-CPCertificateInventory -ModuleName CertPilot -Times 1 -Exactly
+        }
+    }
+
+    Context 'keuze 3: vernieuwen' {
+        It 'vernieuwt alleen wat niet OK is, na bevestiging, met aanvragen en installeren' {
+            Set-Answers '3', 'j', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $InputObject.Subject -eq 'CN=kritiek-01' }
+            Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 0 -ParameterFilter { $InputObject.Subject -eq 'CN=ok-01' }
+            Should -Invoke Install-CPCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $RemoveOldCertificate -and $Credential.UserName -eq 'CERTPILOT\admin' }
+        }
+
+        It 'verandert niets zonder bevestiging' {
+            Set-Answers '3', 'n', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 0
+            Should -Invoke Install-CPCertificate -ModuleName CertPilot -Times 0
+        }
+
+        It 'zegt dat er niets te doen is als alles OK is, en vraagt dan geen bevestiging' {
+            $script:status = @(New-StatusItem -Name 'ok-01' -Days 35 -Status 'OK')
+            Set-Answers '3', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Read-Host -ModuleName CertPilot -Times 2 -Exactly
+            Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 0
+        }
+
+        It 'haalt na een vernieuwing een nieuwe inventaris op' {
+            Set-Answers '3', 'j', '1', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Get-CPCertificateInventory -ModuleName CertPilot -Times 2 -Exactly
+        }
+    }
+
+    Context 'keuze 4 en fouten' {
+        It 'keuze 4 toont het logbestand van vandaag' {
+            $logDirectory = Join-Path $TestDrive 'logs'
+            New-Item -ItemType Directory -Path $logDirectory | Out-Null
+            Set-Content -Path (Join-Path $logDirectory ('certpilot-{0}.log' -f (Get-Date -Format 'yyyy-MM-dd'))) -Value 'regel'
+            Mock Get-CPLogDirectory -ModuleName CertPilot { $logDirectory }
+            Set-Answers '4', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Out-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $InputObject -eq 'regel' }
+        }
+
+        It 'meldt een onbekende keuze en toont het menu opnieuw' {
+            Set-Answers '9', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Write-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Object -like 'Onbekende keuze: 9*' }
+            Should -Invoke Read-Host -ModuleName CertPilot -Times 2 -Exactly
+        }
+
+        It 'toont en logt een fout, en gaat verder met het menu' {
+            Mock Get-CPCertificateInventory -ModuleName CertPilot { throw 'WinRM cannot complete the operation' }
+            Set-Answers '1', '0'
+            { Start-CPInteractive -Credential $adminCredential } | Should -Not -Throw
+            Should -Invoke Write-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Object -eq 'Fout: WinRM cannot complete the operation' }
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Level -eq 'Error' -and $Message -like 'Menu, keuze 1:*' }
+            Should -Invoke Read-Host -ModuleName CertPilot -Times 2 -Exactly
+        }
+    }
+}

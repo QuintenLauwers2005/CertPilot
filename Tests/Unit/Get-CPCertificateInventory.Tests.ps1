@@ -27,7 +27,7 @@ Describe 'Get-CPCertificateInventory' {
 
     It 'wordt geexporteerd, samen met de andere publieke functies en niets meer' {
         @((Get-Module CertPilot).ExportedFunctions.Keys | Sort-Object) |
-            Should -Be @('Export-CPReport', 'Get-CPCertificateInventory', 'Install-CPCertificate', 'Invoke-CPCertificateRenewal', 'Test-CPCertificateExpiry')
+            Should -Be @('Export-CPReport', 'Get-CPCertificateInventory', 'Install-CPCertificate', 'Invoke-CPCertificateRenewal', 'Start-CPInteractive', 'Test-CPCertificateExpiry')
     }
 
     It 'heeft comment-based help met voorbeelden' {
