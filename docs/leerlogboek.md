@@ -667,3 +667,24 @@ De functionaliteit van Get-CPCertificateInventory.ps1 is succesvol bijgewerkt en
 
 - **Designkeuze:** een lege pipeline valt bewust niet terug op de configuratie. Stuur ik servers door een filter dat niets overhoudt, dan zou CertPilot anders onverwacht alle servers uit de configuratie bevragen. `$MyInvocation.ExpectingInput` vertelt de functie of ze in een pipeline staat.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+### Stap 2: LogPath uit de configuratie
+
+- **Datum:** 11 november 2026
+- **Waarom:** het configuratiebestand had een sleutel `LogPath`, maar `Write-CPLog` schreef altijd naar `CertPilot\logs`. MVP-punt 6 vraagt logging naar een logbestand, en de configuratie belooft dat ik zelf kies waar dat komt.
+- **Wat ik deed:**
+
+De functionaliteit voor het logboekbeheer binnen de CertPilot-module is succesvol bijgewerkt en uitgebreid met 7 nieuwe unit tests. Met de toevoeging van de helperfunctie `Get-CPLogDirectory.ps1` wordt het logpad nu dynamisch uit het configuratiebestand (`CertPilot.psd1`) gelezen (met een veilige terugval naar de standaardmap en duidelijke foutafhandeling bij een beschadigde configuratie), terwijl `Write-CPLog.ps1` robuust is afgeschermd zodat een eventueel schrijf- of padprobleem nooit tot een crash leidt. Tijdens de praktijktest werd de configuratie tijdelijk aangepast naar een afwijkende map (`..\logs-test`), waarna de inventarisatie feilloos een nieuwe map aanmaakte, het logbestand met daarin de juiste start- en eindmeldingen wegschreef, en de testomgeving na afloop weer netjes kon worden opgeruimd.
+
+| Test | Resultaat |
+|------|-----------|
+| `LogPath = '..\logs-test'`, daarna `Get-CPCertificateInventory -Credential $cred` | Map `CertPilot\logs-test` aangemaakt, met `certpilot-2026-11-11.log`: `Inventaris gestart voor 1 server(s): 192.168.56.20` en `Inventaris klaar: 15 certificaat/certificaten gevonden.` |
+| Unit-tests | 233 geslaagd, 0 mislukt, codedekking 91,9%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **Eén keer per sessie:** `Get-CPLogDirectory` bewaart de map in de module. `Write-CPLog` wordt heel vaak aangeroepen en zou anders bij elke regel het configuratiebestand opnieuw lezen. Na een wijziging in de configuratie laad ik de module opnieuw met `Import-Module -Force`.
+  - **Een aparte functie** in plaats van alles in `Write-CPLog`: zo kunnen de tests van `Write-CPLog` het opzoeken vervangen en hangen ze niet af van een `CertPilot.psd1` die toevallig op de pc staat.
+- **Wat misliep:**
+  - **Een leeg pad in de waarschuwing:** als het opzoeken faalde, probeerde `Write-CPLog` `$null` in de parameter `$Path` te zetten. De validatie `[ValidateNotNullOrEmpty()]` van de parameter weigerde dat, en de waarschuwing toonde "Kon niet naar het logbestand  schrijven". Een aparte variabele `$logFile` lost het op; de melding zegt nu "(de logmap kon niet bepaald worden)".
+  - **Een test met station `D:`:** `Join-Path` controleert of het station bestaat, en mijn pc heeft geen `D:`. De test gebruikt nu `C:`.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
