@@ -149,10 +149,20 @@ function Start-CPInteractive {
                         break
                     }
 
-                    $results = @($todo |
-                            Invoke-CPCertificateRenewal -Credential $Credential @configurationParameters |
+                    # Eerst aanvragen en bewaren, dan installeren wat aangevraagd is. Zo staan
+                    # ook de aanvragen die mislukten, met hun reden, in het overzicht.
+                    $requested = @($todo | Invoke-CPCertificateRenewal -Credential $Credential @configurationParameters)
+                    $installed = @($requested | Where-Object { $_.Result -eq 'Aangevraagd' } |
                             Install-CPCertificate -Credential $Credential -RemoveOldCertificate)
-                    $results | Format-Table -Property ComputerName, Subject, Result, Message -AutoSize | Out-Host
+                    $overview = @($requested | Where-Object { $_.Result -ne 'Aangevraagd' }) + $installed
+
+                    $overview | Format-Table -Property ComputerName, Subject, Result, Message -AutoSize -Wrap | Out-Host
+                    $summary = @(foreach ($outcome in 'Geinstalleerd', 'Mislukt', 'Overgeslagen') {
+                            $count = @($overview | Where-Object { $_.Result -eq $outcome }).Count
+                            if ($count -gt 0) { '{0} {1}' -f $count, $outcome }
+                        }) -join ', '
+                    $color = if (@($overview | Where-Object { $_.Result -ne 'Geinstalleerd' }).Count -gt 0) { 'Yellow' } else { 'Green' }
+                    Write-Host $summary -ForegroundColor $color
 
                     # De oude inventaris klopt niet meer; de volgende keuze haalt een nieuwe op.
                     $status = $null

@@ -688,3 +688,39 @@ De functionaliteit voor het logboekbeheer binnen de CertPilot-module is succesvo
   - **Een leeg pad in de waarschuwing:** als het opzoeken faalde, probeerde `Write-CPLog` `$null` in de parameter `$Path` te zetten. De validatie `[ValidateNotNullOrEmpty()]` van de parameter weigerde dat, en de waarschuwing toonde "Kon niet naar het logbestand  schrijven". Een aparte variabele `$logFile` lost het op; de melding zegt nu "(de logmap kon niet bepaald worden)".
   - **Een test met station `D:`:** `Join-Path` controleert of het station bestaat, en mijn pc heeft geen `D:`. De test gebruikt nu `C:`.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+### Stap 3: het menu Start-CPInteractive
+
+- **Datum:** 11 november 2026
+- **Waarom:** MVP-punt 7 belooft een eenvoudig menu dat de functies aanroept.
+- **Wat ik deed:**
+
+De interactieve gebruikersinterface (Start-CPInteractive.ps1) van de CertPilot-module is succesvol toegevoegd als zesde publieke functie en grondig getest met 16 nieuwe unit tests. Tijdens de praktijktest werkte het menugestuurde beheer feilloos: het genereren van rapporten, het tonen van logboeken, en met name het selectief vernieuwen van de twee resterende certificaten in de waarschuwingsstatus (waarschuwing-01 en waarschuwing-02) na expliciete bevestiging verliepen vlekkeloos. Het menu toonde zich robuust bij onbekende keuzes en foutafhandeling, sloot keurig af bij keuze 0, en leverde na afloop een volledig opgeschoonde inventaris op.
+
+| Keuze | Wat het menu doet |
+|-------|-------------------|
+| 1 | Inventaris en status: een tabel per certificaat en een telling per status |
+| 2 | Rapport in CSV en HTML; het HTML-rapport opent meteen |
+| 3 | Een overzicht van wat vernieuwd wordt, dan "Doorgaan? (j/n)". Alleen bij `j` aanvragen en installeren, met een tabel en een samenvatting van het resultaat |
+| 4 | De laatste 20 regels van het logbestand van vandaag |
+| 0 | Afsluiten |
+
+**Echte tests**
+
+| Test | Resultaat |
+|------|-----------|
+| Eerste poging, keuze 3 en `j` | Beide aanvragen `Mislukt`: "No connection could be made because the target machine actively refused it. (localhost:9000)". Docker Desktop draaide niet na een herstart van de pc, dus de CA ook niet. Er veranderde niets op WEB1, beide fouten staan als `[Error]` in het log, met de samenvatting `Aanvraag klaar: 2 Mislukt`, en het menu ging gewoon verder. |
+| Tweede poging, na het starten van Docker Desktop | waarschuwing-01 (Kritiek, 6 dagen) en waarschuwing-02 (Waarschuwing, 12 dagen): beide `Geinstalleerd`, `1 binding(s) omgezet, oud certificaat verwijderd` |
+| Keuze 2 na de vernieuwing | Nieuwe inventaris en rapport, omdat het menu de oude inventaris na een vernieuwing weggooit |
+| Keuze 4 | De regels van het log van vandaag, van `Menu gestart` tot de laatste inventaris |
+| Unit-tests | 251 geslaagd, 0 mislukt, codedekking 92,6%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **Geen eigen logica in het menu:** het roept alleen de publieke functies aan. Wat het menu doet, kan dus ook in een script of een geplande taak.
+  - **Het account wordt een keer gevraagd,** en de inventaris wordt bewaard tot er iets vernieuwd is.
+  - **Geen invoer meer:** in een script zonder toetsenbord stopt het menu, in plaats van eindeloos te herhalen.
+  - **Twee uitzonderingen voor PSScriptAnalyzer,** elk met uitleg in de code: `Write-Host`, omdat een menu op het scherm hoort, en `ShouldProcess`, omdat het menu zelf om bevestiging vraagt.
+- **Wat misliep:**
+  - **Geen tabel bij mislukte aanvragen:** bij de eerste poging zag ik alleen gele waarschuwingen. Het menu toonde alleen het resultaat van `Install-CPCertificate`, en die slaat mislukte aanvragen over. Nu bewaart het menu eerst de aanvragen, en toont het elk certificaat, met daaronder een samenvatting zoals `1 Geinstalleerd, 1 Mislukt` (geel) of `2 Geinstalleerd` (groen).
+  - **Tellen in de tests:** Pester telt bij invoer via de pipeline elk object als een aparte aanroep. Twee tests verwachtten 1 aanroep en kregen er 2.
+- **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.

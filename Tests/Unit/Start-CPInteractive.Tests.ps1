@@ -107,6 +107,39 @@ Describe 'Start-CPInteractive' {
             Should -Invoke Install-CPCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $RemoveOldCertificate -and $Credential.UserName -eq 'CERTPILOT\admin' }
         }
 
+        It 'toont ook de mislukte aanvragen, en installeert alleen wat aangevraagd is' {
+            $script:status = @(
+                New-StatusItem -Name 'kritiek-01' -Days 3 -Status 'Kritiek'
+                New-StatusItem -Name 'vervallen-01' -Days -5 -Status 'Vervallen'
+            )
+            Mock Invoke-CPCertificateRenewal -ModuleName CertPilot {
+                process {
+                    $result = if ($InputObject.Subject -eq 'CN=vervallen-01') { 'Mislukt' } else { 'Aangevraagd' }
+                    [PSCustomObject]@{ PSTypeName = 'CertPilot.RenewalResult'; Result = $result; Subject = $InputObject.Subject; Message = 'CA niet bereikbaar' }
+                }
+            }
+            # Vangt op wat in de tabellen terechtkomt.
+            $script:shown = New-Object System.Collections.Generic.List[object]
+            Mock Format-Table -ModuleName CertPilot { process { $script:shown.Add($InputObject) } }
+            Set-Answers '3', 'j', '0'
+            Start-CPInteractive -Credential $adminCredential
+
+            Should -Invoke Install-CPCertificate -ModuleName CertPilot -Times 1 -Exactly
+            Should -Invoke Install-CPCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $InputObject.Subject -eq 'CN=kritiek-01' }
+            $failed = @($script:shown | Where-Object { $_.Result -eq 'Mislukt' })
+            $failed | Should -HaveCount 1
+            $failed[0].Subject | Should -Be 'CN=vervallen-01'
+            $failed[0].Message | Should -Be 'CA niet bereikbaar'
+            @($script:shown | Where-Object { $_.Result -eq 'Geinstalleerd' }) | Should -HaveCount 1
+            Should -Invoke Write-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Object -eq '1 Geinstalleerd, 1 Mislukt' -and $ForegroundColor -eq 'Yellow' }
+        }
+
+        It 'toont een groene samenvatting als alles gelukt is' {
+            Set-Answers '3', 'j', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Write-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Object -eq '1 Geinstalleerd' -and $ForegroundColor -eq 'Green' }
+        }
+
         It 'verandert niets zonder bevestiging' {
             Set-Answers '3', 'n', '0'
             Start-CPInteractive -Credential $adminCredential
