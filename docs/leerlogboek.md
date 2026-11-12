@@ -772,3 +772,51 @@ Tijdens de praktijktest tegen de actieve labomgeving (na het resetten van de 15 
   - **Gebeurtenissen 4625 en 4776** tonen waarom een aanmelding mislukte, en op welke machine.
   - **Opdrachten op de juiste machine uitvoeren:** het accountbestand bestaat alleen op mijn pc; enkele opdrachten liepen eerst per ongeluk op WEB1.
 - **Bron:** Windows-gebeurtenislogboek op WEB1 en DC1, Claude Code.
+
+## Designtests
+
+### Vier vergelijkende tests voor het designverslag
+
+- **Datum:** 12 november 2026
+- **Waarom:** het criterium Design vraagt aan te tonen welke alternatieven ik echt testte. Voor vier onderdelen had ik alleen een vergelijking op papier; met een korte test kon ik ze onderbouwen.
+- **Wat ik deed:**
+
+Voor de serverparallellisatie in Test 8 is gekozen voor Invoke-Command in plaats van ForEach-Object -Parallel. Hoewel beide aanpakken nagenoeg even snel bleken te zijn (rond 0,55 tot 0,60 seconden per ronde na de initiële verbindingsopbouw) en even robuust omgingen met een onbestaande server, is Invoke-Command aanzienlijk eenvoudiger van opzet doordat er geen complexe $using: variabelen of handmatige try/catch-blokken per server nodig zijn, terwijl foutmeldingen direct de servernaam in het TargetObject meeleveren.
+
+Bij de keuze tussen de IIS-beheermodules in Test 9 heeft IISAdministration de voorkeur gekregen boven het marginaal snellere WebAdministration. De doorslaggevende factor hiervoor is dat IISAdministration objecten retourneert van het type Microsoft.Web.Administration.Binding, wat exact dezelfde onderliggende bibliotheek is die Get-IISServerManager gebruikt, waardoor het inlezen van configuraties en het atomisch doorvoeren van wijzigingen via CommitChanges naadloos op elkaar aansluiten.
+
+Wat betreft het selectiemenu voor certificaten in Test 13 is er bewust gekozen voor een traditioneel consolemenu in plaats van Out-GridView. Hoewel Out-GridView een handig grafisch venster biedt met filter- en sorteeropties, vereist het een grafisch bureaublad waardoor het onbruikbaar is op Server Core, in externe remotesessies of binnen geplande taken, en bovendien retourneert het gekopieerde PSCustomObject-objecten in plaats van de originele CertPilot-objecten, en is het niet geautomatiseerd testbaar met Pester.
+
+Voor de rapportage-engine in Test 14 is gekozen voor het ingebouwde ConvertTo-Html in plaats van de externe module PSWriteHTML. Hoewel PSWriteHTML een zeer rijk en interactief dashboard oplevert met ingebouwde zoek- en sorteerfunctionaliteit, weegt het resulterende bestand bijna 2,7 MB en vereist het de installatie van een externe PowerShell Gallery-module, terwijl het standaard ConvertTo-Html-rapport slechts 4 KB groot is, volledig ingebouwd is en geen externe afhankelijkheden kent.
+
+Samenvattend vormen deze weloverwogen keuzes een robuuste, universeel inzetbare en eenvoudig testbare basis voor de CertPilot-module, waarbij snelheid, betrouwbaarheid en onderhoudbaarheid optimaal met elkaar in balans zijn gebracht zonder onnodige externe afhankelijkheden of platformbeperkingen.
+
+**Test 8: `Invoke-Command` met meerdere servers tegenover `ForEach-Object -Parallel`** (WEB1, DC1 en `bestaat-niet.certpilot.local`; per server het aantal certificaten in `LocalMachine\My` tellen)
+
+| Ronde | Invoke-Command | -Parallel | Gelukt / fouten |
+|-------|----------------|-----------|-----------------|
+| 1 | 1,25 s | 0,74 s | bij beide 2 / 1 |
+| 2 | 0,60 s | 0,61 s | bij beide 2 / 1 |
+| 3 | 0,59 s | 0,55 s | bij beide 2 / 1 |
+
+Ronde 1 is bij `Invoke-Command` trager omdat die aanpak eerst draaide en de eerste verbinding opzette. In mijn testscript stond `catch { "FOUT bij $_" }`: binnen een `catch` is `$_` de fout en niet de server, dus de melding noemde de server niet. Bij `-Parallel` moet je dat soort dingen zelf goed doen.
+
+**Test 9: WebAdministration tegenover IISAdministration** (de binding van kritiek-01 op WEB1)
+
+| | WebAdministration | IISAdministration |
+|--|-------------------|-------------------|
+| Type | `Microsoft.IIs.PowerShell.Framework.ConfigurationElement` | `Microsoft.Web.Administration.Binding` |
+| SslFlags | `1` | `Sni` |
+| Thumbprint | als tekst | als bytes (omzetten met `BitConverter`) |
+| Alle HTTPS-bindings lezen | 43 ms | 65 ms |
+
+**Test 13: Out-GridView als keuzemenu.** Werkte: ik koos waarschuwing-02, en dat kwam terug in `$gekozen`. Wat terugkwam was wel de kopie van `Select-Object`, zonder het type `CertPilot.CertificateInventoryItem`. Om verder te gaan met de keten zou ik de originele objecten moeten terugzoeken op thumbprint.
+
+**Test 14: PSWriteHTML 1.45.0 tegenover `Export-CPReport`**
+
+| | PSWriteHTML | Export-CPReport (ConvertTo-Html) |
+|--|-------------|----------------------------------|
+| Grootte van het rapport | 2.723 KB | 4 KB |
+| Afhankelijkheid | Externe module; bij de installatie vroeg PowerShell of ik de "untrusted repository" vertrouw | Ingebouwd |
+
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
