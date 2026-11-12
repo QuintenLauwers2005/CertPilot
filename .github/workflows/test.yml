@@ -19,6 +19,8 @@ jobs:
           $analysis | Format-Table -AutoSize
           $config = New-PesterConfiguration
           $config.Run.Path = './Tests'
+          # Integratietests hebben het labo nodig, en GitHub kan dat niet bereiken.
+          $config.Filter.ExcludeTag = 'Integration'
           $config.Run.Exit = $true
           $config.CodeCoverage.Enabled = $true
           $config.CodeCoverage.Path = './CertPilot'
