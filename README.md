@@ -218,7 +218,7 @@ Tests\
   Unit\                 Pester-tests met mocks, draaien overal en in CI
   Integration\          Pester-tests tegen het labo, alleen lokaal
 Lab\                    scripts voor het labo
-docs\                   leerlogboek
+docs\                   leerlogboek en designverslag
 .github\workflows\      CI: PSScriptAnalyzer en Pester bij elke push
 ```
 
@@ -292,4 +292,4 @@ Bij elke push en pull request voert GitHub Actions PSScriptAnalyzer en de unitte
 | [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) | Controle van de code |
 | [Claude Code](https://claude.com/claude-code) (Anthropic) | Hulpmiddel bij het schrijven van code, tests en documentatie. Hoe het gebruikt werd, staat per onderdeel in het [leerlogboek](docs/leerlogboek.md). |
 
-Het designverslag volgt in `docs`.
+Welke alternatieven onderzocht en getest werden, en waarom ze afvielen, staat in het [designverslag](docs/design.md).
