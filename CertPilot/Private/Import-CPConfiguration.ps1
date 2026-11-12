@@ -40,7 +40,7 @@ function Import-CPConfiguration {
 
     $requiredKeys = 'Servers', 'CriticalDays', 'WarningDays', 'LogPath', 'ReportPath'
     # Optioneel: alleen nodig om te vernieuwen, niet om te inventariseren.
-    $optionalKeys = @('Acme')
+    $optionalKeys = @('Acme', 'Notification')
     $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
     foreach ($key in $requiredKeys) {
@@ -144,6 +144,55 @@ function Import-CPConfiguration {
         }
     }
 
+    # Optioneel: meldingen in Teams. Het webhook-adres zelf staat in een apart bestand,
+    # zodat het geheim niet in de configuratie staat.
+    $notification = $null
+    if ($data.ContainsKey('Notification')) {
+        $notificationKeys = 'TeamsWebhookFile', 'When'
+        $whenValues = 'Always', 'OnChange', 'OnFailure'
+        if ($data.Notification -isnot [hashtable]) {
+            $problems.Add('Notification moet een blok @{ ... } zijn met TeamsWebhookFile en eventueel When.')
+        }
+        else {
+            $notificationValid = $true
+            $webhookFile = $data.Notification.TeamsWebhookFile
+            if (-not $data.Notification.ContainsKey('TeamsWebhookFile')) {
+                $problems.Add('Notification.TeamsWebhookFile ontbreekt in de configuratie.')
+                $notificationValid = $false
+            }
+            elseif ($webhookFile -isnot [string] -or [string]::IsNullOrWhiteSpace($webhookFile)) {
+                $problems.Add('Notification.TeamsWebhookFile moet een niet-leeg pad zijn.')
+                $notificationValid = $false
+            }
+
+            $when = 'OnChange'
+            if ($data.Notification.ContainsKey('When')) {
+                $when = $data.Notification.When
+                if ($when -notin $whenValues) {
+                    $problems.Add(('Notification.When moet {0} zijn, maar is "{1}".' -f ($whenValues -join ', '), $when))
+                    $notificationValid = $false
+                }
+            }
+            foreach ($key in $data.Notification.Keys) {
+                if ($key -notin $notificationKeys) {
+                    Write-Warning ('Onbekende sleutel Notification.{0} in {1} wordt genegeerd.' -f $key, $fullPath)
+                }
+            }
+
+            if ($notificationValid) {
+                # %LOCALAPPDATA% en dergelijke invullen; een relatief pad geldt tegenover de map van de configuratie.
+                $webhookFile = [Environment]::ExpandEnvironmentVariables($webhookFile)
+                if (-not [System.IO.Path]::IsPathRooted($webhookFile)) {
+                    $webhookFile = Join-Path -Path $configDirectory -ChildPath $webhookFile
+                }
+                $notification = [PSCustomObject]@{
+                    TeamsWebhookFile = [System.IO.Path]::GetFullPath($webhookFile)
+                    When             = $when
+                }
+            }
+        }
+    }
+
     if ($problems.Count -gt 0) {
         throw [System.IO.InvalidDataException]::new(
             ('Fout in configuratiebestand {0}:{1}{2}' -f $fullPath, [Environment]::NewLine, ($problems -join [Environment]::NewLine))
@@ -159,5 +208,6 @@ function Import-CPConfiguration {
         LogPath      = $resolvedPaths.LogPath
         ReportPath   = $resolvedPaths.ReportPath
         Acme         = $acme
+        Notification = $notification
     }
 }

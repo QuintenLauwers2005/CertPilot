@@ -28,7 +28,10 @@ Describe 'Invoke-CPAutoRenewal' {
             New-StatusItem -Name 'vervallen-01' -Days -5 -Status 'Vervallen'
         )
 
+        $script:notification = $null
         Mock Write-CPLog -ModuleName CertPilot { }
+        Mock Import-CPConfiguration -ModuleName CertPilot { [PSCustomObject]@{ Notification = $script:notification } }
+        Mock Send-CPTeamsNotification -ModuleName CertPilot { $true }
         Mock Get-CPCertificateInventory -ModuleName CertPilot { $script:inventoryCalls++; $script:status }
         Mock Test-CPCertificateExpiry -ModuleName CertPilot { process { $InputObject } }
         Mock Invoke-CPCertificateRenewal -ModuleName CertPilot {
@@ -138,6 +141,87 @@ Describe 'Invoke-CPAutoRenewal' {
             { Invoke-CPAutoRenewal -AccountFile $accountFile } | Should -Throw -ExpectedMessage 'Configuratiebestand niet gevonden'
             Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 0
             Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Level -eq 'Error' -and $Message -like '*gestopt*' }
+        }
+    }
+
+    Context 'meldingen in Teams' {
+        BeforeEach {
+            $script:notification = [PSCustomObject]@{ TeamsWebhookFile = 'C:\geheim\webhook.txt'; When = 'OnChange' }
+        }
+
+        It 'stuurt geen melding zonder het blok Notification' {
+            $script:notification = $null
+            $result = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 0
+            $result.Notified | Should -BeNullOrEmpty
+        }
+
+        It 'OnChange: meldt een vernieuwing, groen, met de cijfers en het rapport' {
+            $result = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $WebhookFile -eq 'C:\geheim\webhook.txt' -and $Style -eq 'Good' -and
+                $Title -eq 'CertPilot: 2 certificaat/certificaten vernieuwd' -and
+                $Fact['Certificaten'] -eq 4 -and $Fact['Geinstalleerd'] -eq 2 -and $Fact['Servers'] -eq 'WEB1' -and
+                $Footer -eq 'Rapport: C:\rapporten\r.html'
+            }
+            $result.Notified | Should -BeTrue
+        }
+
+        It 'OnChange: meldt niets als er niets te doen was' {
+            $script:status = @(New-StatusItem -Name 'ok-01' -Days 35 -Status 'OK')
+            $result = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 0
+            $result.Notified | Should -BeFalse
+        }
+
+        It 'Always: meldt ook als er niets te doen was' {
+            $script:notification.When = 'Always'
+            $script:status = @(New-StatusItem -Name 'ok-01' -Days 35 -Status 'OK')
+            $null = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Title -eq 'CertPilot: niets te vernieuwen' }
+        }
+
+        It 'OnFailure: meldt een geslaagde vernieuwing niet' {
+            $script:notification.When = 'OnFailure'
+            $null = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 0
+        }
+
+        It 'meldt een mislukt certificaat in het rood, met de reden' {
+            $script:notification.When = 'OnFailure'
+            Mock Invoke-CPCertificateRenewal -ModuleName CertPilot {
+                process {
+                    $result = if ($InputObject.Subject -eq 'CN=vervallen-01') { 'Mislukt' } else { 'Aangevraagd' }
+                    [PSCustomObject]@{ PSTypeName = 'CertPilot.RenewalResult'; Result = $result; Subject = $InputObject.Subject; ComputerName = 'WEB1'; Message = 'CA niet bereikbaar' }
+                }
+            }
+            $null = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $Style -eq 'Attention' -and $Title -eq 'CertPilot: 1 certificaat/certificaten mislukt' -and
+                $Detail -contains 'CN=vervallen-01 op WEB1: CA niet bereikbaar'
+            }
+        }
+
+        It 'meldt het als alles stopt, en gooit daarna de fout' {
+            $script:notification.When = 'OnFailure'
+            Mock Get-CPCertificateInventory -ModuleName CertPilot { throw 'WinRM cannot complete the operation' }
+            { Invoke-CPAutoRenewal -AccountFile $accountFile } | Should -Throw -ExpectedMessage 'WinRM cannot complete the operation'
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $Style -eq 'Attention' -and $Title -eq 'CertPilot: automatische vernieuwing gestopt' -and $Detail -contains 'WinRM cannot complete the operation'
+            }
+        }
+
+        It 'een mislukte melding verandert het resultaat van de vernieuwing niet' {
+            Mock Send-CPTeamsNotification -ModuleName CertPilot { $false }
+            $result = Invoke-CPAutoRenewal -AccountFile $accountFile
+            $result.Success | Should -BeTrue
+            $result.Notified | Should -BeFalse
+        }
+
+        It 'stuurt geen melding met -WhatIf' {
+            $script:notification.When = 'Always'
+            $null = Invoke-CPAutoRenewal -AccountFile $accountFile -WhatIf
+            Should -Invoke Send-CPTeamsNotification -ModuleName CertPilot -Times 0
         }
     }
 

@@ -138,6 +138,35 @@ Describe 'Import-CPConfiguration' {
         }
     }
 
+    Context 'het optionele blok Notification' {
+        It 'is niet verplicht' {
+            (Import-CPConfiguration -Path (New-ConfigFile)).Notification | Should -BeNullOrEmpty
+        }
+
+        It 'vult omgevingsvariabelen in en gebruikt OnChange als standaard' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Notification = "@{ TeamsWebhookFile = '%TEMP%\webhook.txt' }" })
+            $config.Notification.TeamsWebhookFile | Should -Be ([System.IO.Path]::GetFullPath((Join-Path $env:TEMP 'webhook.txt')))
+            $config.Notification.When | Should -Be 'OnChange'
+        }
+
+        It 'maakt een relatief pad volledig, tegenover de map van het bestand' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Notification = "@{ TeamsWebhookFile = '..\geheim\webhook.txt'; When = 'Always' }" })
+            $expected = [System.IO.Path]::GetFullPath((Join-Path (Get-PSDrive TestDrive).Root 'geheim\webhook.txt'))
+            $config.Notification.TeamsWebhookFile | Should -Be $expected
+            $config.Notification.When | Should -Be 'Always'
+        }
+
+        It 'weigert <Omschrijving>' -TestCases @(
+            @{ Omschrijving = 'een ontbrekend TeamsWebhookFile'; Notification = "@{ When = 'Always' }"; Message = '*Notification.TeamsWebhookFile ontbreekt*' }
+            @{ Omschrijving = 'een leeg TeamsWebhookFile'; Notification = "@{ TeamsWebhookFile = '' }"; Message = '*Notification.TeamsWebhookFile moet een niet-leeg pad zijn*' }
+            @{ Omschrijving = 'een onbekende waarde bij When'; Notification = "@{ TeamsWebhookFile = 'x.txt'; When = 'Soms' }"; Message = '*Notification.When moet Always, OnChange, OnFailure zijn, maar is "Soms"*' }
+            @{ Omschrijving = 'een tekst in plaats van een blok'; Notification = "'https://teams'"; Message = '*Notification moet een blok*' }
+        ) {
+            $path = New-ConfigFile -Values @{ Notification = $Notification }
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage $Message
+        }
+    }
+
     Context 'een bestand dat niet bestaat of niet te lezen is' {
         It 'geeft een duidelijke fout als het bestand niet bestaat' {
             $thrown = { Import-CPConfiguration -Path 'TestDrive:\bestaatniet.psd1' } | Should -Throw -PassThru

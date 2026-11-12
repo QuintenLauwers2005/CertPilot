@@ -31,4 +31,17 @@
         DnsZone      = 'certpilot.local'
         DnsServer    = '192.168.56.10'
     }
+
+    # Optioneel: een melding in Teams na Invoke-CPAutoRenewal (en dus na de geplande taak).
+    # Maak in een Teams-kanaal een workflow met de sjabloon "Send webhook alerts to a
+    # channel", en bewaar het webhook-adres in een bestand BUITEN de repository: wie het
+    # adres kent, kan in het kanaal posten. Hier staat alleen het pad naar dat bestand.
+    #
+    # When: Always (na elke uitvoering), OnChange (als er iets vernieuwd of mislukt is,
+    # de standaard) of OnFailure (alleen als er iets mislukt is).
+    #
+    # Notification = @{
+    #     TeamsWebhookFile = '%LOCALAPPDATA%\CertPilot-lab\teams-webhook.txt'
+    #     When             = 'OnChange'
+    # }
 }
