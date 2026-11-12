@@ -863,3 +863,42 @@ Deel 1 van de automatiseringscyclus is succesvol afgerond en grondig getest: met
   - **Een mock van `Register-ScheduledTask` werkte niet met gewone objecten,** door de dynamische parameters, net zoals bij `Copy-Item -ToSession`. De tests laten `New-ScheduledTaskAction`, `-Trigger`, `-Principal` en `-SettingsSet` nu echt draaien; die maken alleen objecten in het geheugen. Zo controleren de tests de echte objecten die naar Taakplanner gaan.
   - **PowerShell 7 zet het uur altijd om naar UTC:** `07:00` werd `2026-11-12T06:00:00Z`. Taakplanner houdt een UTC-tijd vast, zodat de taak in de zomertijd om 08:00 zou draaien. `Register-CPScheduledTask` zet `StartBoundary` nu zelf op lokale tijd, zonder `Z`, en een test controleert dat. `NextRunTime` toonde daarna 07:00.
 - **Bron:** Mijn eigen testuitvoer, Taakplanner, Claude Code.
+
+### Extra 2: meldingen in Teams
+
+- **Datum:** 12 november 2026
+- **Waarom:** mijn voorstel noemt meldingen via Teams of e-mail. Een geplande taak die 's ochtends draait, moet laten weten wanneer er iets vernieuwd werd of misliep.
+- **Wat ik deed:**
+
+De integratie van de Teams-notificaties in de CertPilot-module is succesvol doorgevoerd en grondig getest met 24 nieuwe unit tests (waarbij een type-compatibiliteitsprobleem met Pester voor ordered dictionaries werd verholpen): na het toevoegen van het configuratieblok Notification en de functie Send-CPTeamsNotification reageert het systeem nu proactief op elke uitvoer. Tijdens de praktijktest doorliepen alle scenario's vlekkeloos de verwachtingen: een reguliere run zonder actie leverde een heldere groene Teams-kaart op (Notified = True), een tijdelijke uitval van de CA resulteerde in een gecontroleerde afhandeling met Failed = 6 en een gedetailleerde rode foutenkaart in Teams, en na het herstarten van de CA werden alle openstaande certificaten automatisch ingehaald en bevestigd met een succesvolle groene notificatie.
+
+**Onderzoek: Teams of e-mail?**
+
+| Optie | Wat ik vond | Besluit |
+|-------|-------------|---------|
+| Incoming Webhook (Office 365-connector) in Teams | Microsoft schakelde de Office 365-connectors in Teams uit (mei 2026) | Valt af |
+| Teams Workflows | De vervanger. De sjabloon "Post to a channel when a webhook request is received" vond ik niet; "Send webhook alerts to a channel" wel, en mijn school laat die toe | Gekozen |
+| E-mail via `smtp.office365.com` met gebruikersnaam en wachtwoord | Basic Auth voor SMTP wordt afgebouwd (standaard uit vanaf eind december 2026), en werkt niet met MFA op een schoolaccount | Valt af |
+| E-mail met OAuth (Microsoft Graph) | Vraagt een app-registratie in de omgeving van de school; dat mag een student meestal niet | Valt af |
+
+**Opzet**
+
+- **Een eigen team CertPilot,** privé, met alleen mezelf, en daarin een workflow "CertPilot meldingen" in het kanaal General.
+- **Het webhook-adres staat in een bestand buiten de repository** (`%LOCALAPPDATA%\CertPilot-lab\teams-webhook.txt`). In de configuratie staat alleen het pad, in het blok `Notification`, met `When` = `Always`, `OnChange` (standaard) of `OnFailure`.
+- **`Send-CPTeamsNotification`** stuurt een Adaptive Card: titel in kleur (groen of rood), de cijfers, maximaal 10 mislukte certificaten met hun reden, en het pad naar het rapport. Het adres komt nooit in het log of in een waarschuwing, ook niet als de foutmelding van `Invoke-RestMethod` het bevat.
+- **Een mislukte melding stopt de vernieuwing nooit.** `Invoke-CPAutoRenewal` meldt ook een fout die alles stopt, en stuurt bij `-WhatIf` niets.
+
+**Echte tests**
+
+| Test | Resultaat |
+|------|-----------|
+| Testkaart met `Invoke-RestMethod` | "Test van CertPilot" verscheen om 20:10 in General |
+| `When = 'Always'`, niets te vernieuwen | Groene kaart "CertPilot: niets te vernieuwen" (20:23), `Notified = True` |
+| Na een reset, met `docker stop certpilot-ca` | `Failed = 6`, `Success = False`; rode kaart "CertPilot: 6 certificaat/certificaten mislukt", met per certificaat "No connection could be made ... (localhost:9000)" (20:24) |
+| Na `docker start certpilot-ca` | `Installed = 6`, `Success = True`, `Notified = True` |
+| Unit-tests | 307 geslaagd, 0 mislukt, codedekking 93,5%, met Pester 5.7.1 en 6.2.0 |
+
+- **Wat misliep:**
+  - **Het klembord:** ik kopieerde het webhook-adres, en daarna de opdrachten om het te bewaren. Daardoor stonden de opdrachten in het bestand in plaats van het adres ("Invalid URI: The hostname could not be parsed"). `Read-Host` aanvaardde Ctrl+V niet; via Kladblok lukte het wel.
+  - **`[ordered]` in Pester 5:** met Pester 5.7.1 faalden eerst 23 tests ("Exception calling Create ... [ordered]"). Pester 5 schrijft het type `OrderedDictionary` in een mock als `[ordered]`, en dat is geen geldig type voor een parameter. De parameter `-Fact` heeft nu het type `IDictionary`. Met Pester 6 was er geen probleem.
+- **Bron:** Microsoft 365 Developer Blog (retirement of Office 365 connectors within Microsoft Teams), Message Center MC1181996 en MC786329, mijn eigen testuitvoer en schermafbeeldingen, Claude Code.
