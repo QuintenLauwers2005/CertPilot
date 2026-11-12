@@ -820,3 +820,46 @@ Ronde 1 is bij `Invoke-Command` trager omdat die aanpak eerst draaide en de eers
 | Afhankelijkheid | Externe module; bij de installatie vroeg PowerShell of ik de "untrusted repository" vertrouw | Ingebouwd |
 
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+## Extra's
+
+### Extra 1: een geplande taak
+
+- **Datum:** 12 november 2026
+- **Waarom:** mijn voorstel noemt een scheduled task als eerste extra. Certificaten van 47 dagen moeten regelmatig nagekeken worden, zonder dat iemand eraan moet denken.
+
+**Deel 1: Invoke-CPAutoRenewal**
+
+Deel 1 van de automatiseringscyclus is succesvol afgerond en grondig getest: met Pester (versie 5.7.1 en 6.2.0) slagen nu 265 unit tests met een codedekking van 93,1%, waarbij PSScriptAnalyzer geen enkele fout of waarschuwing rapporteert en alle bestanden strikt ASCII-only zijn. De nieuwe publieke functie Invoke-CPAutoRenewal.ps1 is in het manifest opgenomen en degebaseerd op 14 nieuwe tests die alle scenario's afdekken – van het selectief vernieuwen van kritieke en vervallen certificaten en het bijwerken van het rapport tot het afhandelen van ontbrekende accountbestanden of -WhatIf-simulaties. Tijdens de praktijktest tegen de labomgeving verliep dit vlekkeloos: een run zonder dringende certificaten leverde netjes ToRenew = 0 op met een gegenereerd rapport, en na een volledige lab-reset (Initialize-CPLab.ps1 -Reset) werden alle 6 de vervallen en kritieke certificaten binnen een minuut automatisch aangevraagd, geïnstalleerd en opgeruimd, wat exact de verwachte samenvatting en lognotities opleverde.
+
+| Uitvoering | Resultaat |
+|------------|-----------|
+| `-WhatIf`, alles OK | 15 certificaten, `ToRenew = 0`; het rapport werd alleen gesimuleerd |
+| Gewone uitvoering, alles OK | `ToRenew = 0`, rapport geschreven, `Success = True` |
+| Na `Initialize-CPLab.ps1 -Reset` | `ToRenew = 6`, `Installed = 6`, `Failed = 0`, in 56 seconden. Log: `Automatische vernieuwing klaar: 15 certificaten, 6 te vernieuwen, 6 geinstalleerd, 0 mislukt` |
+
+- **Wat misliep:** de parameter heette eerst `-CredentialPath`; PSScriptAnalyzer gaf dezelfde valse melding als in fase C (PSAvoidUsingPlainTextForPassword). Hij heet nu `-AccountFile`, zoals in `Set-CPLabDnsTxt.ps1`.
+
+**Deel 2: Register-CPScheduledTask en Unregister-CPScheduledTask**
+
+[in eigen woorden aanvullen]
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Register-CPScheduledTask -AccountFile $account -RemoveOldCertificate` | Taak `\CertPilot\CertPilot vernieuwing`, status `Ready` |
+| `Start-ScheduledTask` | Klaar om 19:32:10, in ongeveer 6 seconden |
+| `LastTaskResult` | `0` (alles gelukt) |
+| `NextRunTime` | 13/11/2026 07:00:00 |
+| Log, geschreven door de taak | `Automatische vernieuwing klaar: 15 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt` |
+| Unit-tests | 283 geslaagd, 0 mislukt, codedekking 93,4%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **Als mijn eigen gebruiker, alleen als ik aangemeld ben.** Het accountbestand, het Posh-ACME-account en het vertrouwen in de CA (`CurrentUser\Root`) bestaan alleen voor mijn gebruiker; een taak als `SYSTEM` kan er niet bij. Met "alleen als aangemeld" bewaart Windows geen wachtwoord. In een echte omgeving zou een apart serviceaccount met zijn eigen accountbestand, Posh-ACME-account en vertrouwen in de CA de taak draaien.
+  - **Exit codes:** 0 als alles lukte, 1 als een certificaat mislukte, 2 als alles stopte. Taakplanner toont dat als "Laatste resultaat".
+  - **Leesbare opdracht:** de taak voert `pwsh.exe -Command` uit met een opdracht die je in Taakplanner kunt lezen, niet gecodeerd.
+  - **Een gemiste uitvoering wordt ingehaald** (`StartWhenAvailable`), nooit twee tegelijk, en maximaal een uur.
+  - **Het accountbestand wordt bij het maken al gecontroleerd,** zodat een fout niet pas bij de eerste uitvoering opvalt.
+- **Wat misliep:**
+  - **Een mock van `Register-ScheduledTask` werkte niet met gewone objecten,** door de dynamische parameters, net zoals bij `Copy-Item -ToSession`. De tests laten `New-ScheduledTaskAction`, `-Trigger`, `-Principal` en `-SettingsSet` nu echt draaien; die maken alleen objecten in het geheugen. Zo controleren de tests de echte objecten die naar Taakplanner gaan.
+  - **PowerShell 7 zet het uur altijd om naar UTC:** `07:00` werd `2026-11-12T06:00:00Z`. Taakplanner houdt een UTC-tijd vast, zodat de taak in de zomertijd om 08:00 zou draaien. `Register-CPScheduledTask` zet `StartBoundary` nu zelf op lokale tijd, zonder `Z`, en een test controleert dat. `NextRunTime` toonde daarna 07:00.
+- **Bron:** Mijn eigen testuitvoer, Taakplanner, Claude Code.
