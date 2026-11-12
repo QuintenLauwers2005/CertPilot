@@ -902,3 +902,29 @@ De integratie van de Teams-notificaties in de CertPilot-module is succesvol door
   - **Het klembord:** ik kopieerde het webhook-adres, en daarna de opdrachten om het te bewaren. Daardoor stonden de opdrachten in het bestand in plaats van het adres ("Invalid URI: The hostname could not be parsed"). `Read-Host` aanvaardde Ctrl+V niet; via Kladblok lukte het wel.
   - **`[ordered]` in Pester 5:** met Pester 5.7.1 faalden eerst 23 tests ("Exception calling Create ... [ordered]"). Pester 5 schrijft het type `OrderedDictionary` in een mock als `[ordered]`, en dat is geen geldig type voor een parameter. De parameter `-Fact` heeft nu het type `IDictionary`. Met Pester 6 was er geen probleem.
 - **Bron:** Microsoft 365 Developer Blog (retirement of Office 365 connectors within Microsoft Teams), Message Center MC1181996 en MC786329, mijn eigen testuitvoer en schermafbeeldingen, Claude Code.
+
+### Extra 4: rollback na een mislukte controle
+
+- **Datum:** 12 november 2026
+- **Waarom:** mijn voorstel noemt een rollback als de controle na de installatie mislukt. De bindings gingen al terug naar het oude certificaat, maar het nieuwe certificaat bleef met zijn privesleutel op de server staan. Elke mislukte poging liet zo een ongebruikt certificaat achter.
+- **Wat ik deed:**
+
+De toevoeging van de automatische rollback-functionaliteit in `Install-CPCertificate.ps1` – waarbij het nieuwe certificaat en de bijbehorende privésleutel na een mislukte installatie of validatie automatisch worden opgeruimd – is succesvol doorgevoerd en grondig getest: tijdens de praktijktest op WEB1 met een tijdelijk gestopte webserver (`W3SVC`) ving het systeem de verbindingsweigering (`actively refused it`) keurig op, resulterend in een gecontroleerde mislukking (`Result = Mislukt`), het automatisch terugzetten van de IIS-bindingen naar het oude certificaat, het succesvol verwijderen van het nieuwe certificaat (`NewCertificateRemoved = True`) en het behoud van het oude certificaat, zodat na herstart van de service alles direct weer operationeel was.
+
+| Controle op WEB1 (kritiek-01, W3SVC gestopt) | Resultaat |
+|----------------------------------------------|-----------|
+| `Result` | `Mislukt` |
+| `Message` | "Controle mislukt, bindings teruggezet naar 16E2E5...B7F8: *:443:kritiek-01.certpilot.local toont geen certificaat (... actively refused it 127.0.0.1:443); het nieuwe certificaat is weer verwijderd" |
+| `NewCertificateRemoved` / `OldCertificateRemoved` | `True` / `False` |
+| Binding van kritiek-01 | de oude thumbprint `16E2E54EFFC86666E615E6F6C149C564438DB7F8` |
+| Oud certificaat in `LocalMachine\My` | aanwezig |
+| Nieuw certificaat `2D7DDC2F28D9D7EE3DDA410085489A189F694536` | niet meer aanwezig |
+| Na `Start-Service W3SVC` | `Running` |
+| Unit-tests | 309 geslaagd, 0 mislukt, codedekking 93,6%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **Het nieuwe certificaat wordt alleen verwijderd als geen binding het gebruikt.** Mislukt ook het terugzetten, dan blijft het staan, want anders verwijst een binding naar een certificaat dat er niet meer is.
+  - **Opruimen mag de fout niet verbergen:** lukt het verwijderen niet, dan staat dat in de melding met "Verwijder het met de hand", en de oorspronkelijke fout blijft vooraan.
+  - **Het oude certificaat blijft altijd staan na een mislukking,** ook met `-RemoveOldCertificate`.
+- **Beperking van de test:** met een gestopte W3SVC luistert http.sys niet meer op poort 443, dus de controle zag geen verbinding in plaats van het verkeerde certificaat. Het geval waarin de server wel antwoordt maar het oude certificaat toont, is alleen met de unit-tests getest.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
