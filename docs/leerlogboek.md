@@ -724,3 +724,51 @@ De interactieve gebruikersinterface (Start-CPInteractive.ps1) van de CertPilot-m
   - **Geen tabel bij mislukte aanvragen:** bij de eerste poging zag ik alleen gele waarschuwingen. Het menu toonde alleen het resultaat van `Install-CPCertificate`, en die slaat mislukte aanvragen over. Nu bewaart het menu eerst de aanvragen, en toont het elk certificaat, met daaronder een samenvatting zoals `1 Geinstalleerd, 1 Mislukt` (geel) of `2 Geinstalleerd` (groen).
   - **Tellen in de tests:** Pester telt bij invoer via de pipeline elk object als een aparte aanroep. Twee tests verwachtten 1 aanroep en kregen er 2.
 - **Bron:** Mijn eigen testuitvoer en logbestand, Claude Code.
+
+### Stap 4: README en integratietests
+
+- **Datum:** 12 november 2026
+- **Waarom:** MVP-punt 7 belooft een README. Mijn voorstel belooft ook integratietests waar haalbaar.
+- **Wat ik deed:**
+
+De integratietests (Lab.Integration.Tests.ps1) zijn succesvol toegevoegd aan de CertPilot-module en uitgerust met de tag Integration, waardoor ze nu automatisch worden uitgesloten in CI-pipelines (zoals geconfigureerd in test.yml met -ExcludeTag 'Integration') waar geen echte labomgeving aanwezig is. Daarnaast is de README.md bijgewerkt met een duidelijke mappenstructuur en een vergelijkingstabel tussen unit- en integratietests.
+
+Tijdens de praktijktest tegen de actieve labomgeving (na het resetten van de 15 testsites op WEB1 via het seed-script) werden de drie integratietests uitgevoerd, waarbij de inventarisatie, de foutafhandeling bij een onbestaande server en de volledige automatische ketenvernieuwing van de kritieke en vervallen certificaten stuk voor stuk groen en feilloos werden doorlopen.
+
+**De integratietests**
+
+| Test | Wat hij controleert |
+|------|---------------------|
+| Inventaris tegen WEB1 | De 15 labocertificaten, elk met precies de site die bij de naam past |
+| Server die niet bestaat | Een waarschuwing voor `bestaat-niet.certpilot.local`, en WEB1 wordt toch verwerkt |
+| Volledige keten | Vervallen en kritieke certificaten aanvragen en installeren; daarna geen enkele meer, en elk nieuw certificaat komt van CertPilot-Lab-CA met één site |
+
+| Poging | Resultaat |
+|--------|-----------|
+| Zonder reset (alles stond op OK na de test met het menu) | 2 geslaagd, 1 overgeslagen: "er is niets kritiek of vervallen. Voer eerst Initialize-CPLab.ps1 -Reset uit op WEB1." |
+| Na `Initialize-CPLab.ps1 -Reset` | 3 geslaagd: inventaris 1,1 s, onbestaande server 1,0 s, volledige keten 56,6 s |
+| Zoals CI, met `Filter.ExcludeTag = 'Integration'` | 251 unittests geslaagd, de 3 integratietests niet uitgevoerd |
+
+- **Designkeuzes:**
+  - **Niet in CI:** GitHub kan mijn labo niet bereiken. In `test.yml` staat `$config.Filter.ExcludeTag = 'Integration'`, zodat de pipeline groen en betrouwbaar blijft.
+  - **Overslaan in plaats van falen:** draait de CA niet, of is er niets te vernieuwen, dan wordt de test van de keten overgeslagen met de reden erbij. Zo faalt hij nooit om een reden die niets met CertPilot te maken heeft.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+### Probleem: WEB1 weigerde het domeinaccount
+
+- **Datum:** 12 november 2026
+- **Wat misliep:** `New-PSSession` naar WEB1 gaf "Access is denied", terwijl hetzelfde account op DC1 wel werkte. [in eigen woorden aanvullen]
+- **Diagnose:**
+  - DC1 keurde het wachtwoord goed: gebeurtenis 4776 met foutcode `0x0`.
+  - WEB1 weigerde de aanmelding: gebeurtenis 4625, met Status `0xC000018D` ("The trust relationship between this workstation and the primary domain failed") en Authentication Package NTLM.
+  - `Test-ComputerSecureChannel` op WEB1 gaf `False`. DNS en de verbinding met DC1 waren in orde (`nltest /dsgetdc:certpilot.local`).
+- **Hoe ik het oploste:**
+  - `Test-ComputerSecureChannel -Repair`. Het venster van `Get-Credential` gaf in VirtualBox telkens een leeg account terug; met `Read-Host -AsSecureString` en `New-Object PSCredential` lukte het wel.
+  - De herstelpoging zette het nieuwe computerwachtwoord op DC1 (PasswordLastSet 16:31:37), maar meldde toch "failed". Daarna `nltest /sc_reset:certpilot.local`: `Test-ComputerSecureChannel` gaf `True`.
+  - WinRM bleef weigeren met `0xC000018D`. Na een nieuwe herstelpoging, `nltest /sc_reset` en een herstart van WEB1 werkte de sessie weer.
+- **Wat ik leerde:**
+  - **WinRM via een IP-adres gebruikt NTLM.** WEB1 laat het wachtwoord dan via het secure channel controleren door DC1. Is dat kanaal kapot, dan wordt een geldig account geweigerd. Aanmelden in het venster van WEB1 lukte wel.
+  - **Waarschijnlijke oorzaak:** WEB1 stond eerder op *saved* in VirtualBox, waardoor het computerwachtwoord niet meer overeenkwam met DC1. VM's beter afsluiten dan in een opgeslagen toestand laten staan.
+  - **Gebeurtenissen 4625 en 4776** tonen waarom een aanmelding mislukte, en op welke machine.
+  - **Opdrachten op de juiste machine uitvoeren:** het accountbestand bestaat alleen op mijn pc; enkele opdrachten liepen eerst per ongeluk op WEB1.
+- **Bron:** Windows-gebeurtenislogboek op WEB1 en DC1, Claude Code.
