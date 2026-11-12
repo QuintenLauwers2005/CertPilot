@@ -10,8 +10,10 @@ function Install-CPCertificate {
           1. het nieuwe certificaat importeren, met de tussenliggende CA;
           2. elke binding van het oude certificaat omzetten naar het nieuwe;
           3. controleren of de server het nieuwe certificaat echt aanbiedt, met
-             een TLS-verbinding per binding. Klopt dat niet, dan gaan de bindings
-             terug naar het oude certificaat;
+             een TLS-verbinding per binding. Klopt dat niet, dan volgt een rollback:
+             de bindings gaan terug naar het oude certificaat, en het nieuwe
+             certificaat wordt weer verwijderd als geen binding het gebruikt.
+             Dat laatste gebeurt ook als het omzetten zelf mislukt;
           4. met -RemoveOldCertificate het oude certificaat verwijderen, maar alleen
              als geen enkele binding het nog gebruikt.
 
@@ -119,6 +121,7 @@ function Install-CPCertificate {
                         NotAfter              = $certificate.NotAfter
                         Bindings              = [string[]]@()
                         OldCertificateRemoved = $false
+                        NewCertificateRemoved = $false
                         Result                = $null
                         Message               = $null
                     }
@@ -130,6 +133,7 @@ function Install-CPCertificate {
                         continue
                     }
 
+                    $imported = $false
                     try {
                         # Een sessie per server, pas geopend als er echt iets te doen is.
                         if (-not $session -and -not $sessionError) {
@@ -149,6 +153,7 @@ function Install-CPCertificate {
                         # 1. Importeren.
                         $intermediateCount = Import-CPRemoteCertificate -Session $session -PfxPath $certificate.PfxPath `
                             -PfxPassword $certificate.PfxPassword -Thumbprint $certificate.Thumbprint
+                        $imported = $true
                         Write-CPLog -Level Info -Message ('{0}: certificaat {1} geimporteerd, met {2} tussenliggende CA' -f $computerName, $certificate.Thumbprint, $intermediateCount)
 
                         # 2. Bindings omzetten, via de vaste functie van de target.
@@ -195,10 +200,31 @@ function Install-CPCertificate {
                     }
                     catch {
                         # Verder met het volgende certificaat; de fout staat in het resultaat en in het log.
+                        $message = $_.Exception.Message
+
+                        # Rollback: het nieuwe certificaat stond al op de server. Zonder opruimen
+                        # zou elke mislukte poging een ongebruikt certificaat met sleutel achterlaten.
+                        # Alleen als geen binding het gebruikt, bijvoorbeeld als ook het terugzetten mislukte.
+                        if ($imported) {
+                            try {
+                                $usedBy = @(& $getBinding -Session $session -Thumbprint $certificate.Thumbprint)
+                                if ($usedBy.Count -eq 0) {
+                                    $result.NewCertificateRemoved = Remove-CPRemoteCertificate -Session $session -Thumbprint $certificate.Thumbprint -Confirm:$false
+                                    $message += '; het nieuwe certificaat is weer verwijderd'
+                                }
+                                else {
+                                    $message += ('; het nieuwe certificaat blijft staan, want {0} binding(s) gebruiken het' -f $usedBy.Count)
+                                }
+                            }
+                            catch {
+                                $message += ('; het nieuwe certificaat {0} kon niet verwijderd worden ({1}). Verwijder het met de hand.' -f $certificate.Thumbprint, $_.Exception.Message)
+                            }
+                        }
+
                         $result.Result = 'Mislukt'
-                        $result.Message = $_.Exception.Message
-                        Write-CPLog -Level Error -Message ('Installatie van {0} mislukt: {1}' -f $description, $_.Exception.Message)
-                        Write-Warning ('{0}: {1}' -f $description, $_.Exception.Message)
+                        $result.Message = $message
+                        Write-CPLog -Level Error -Message ('Installatie van {0} mislukt: {1}' -f $description, $message)
+                        Write-Warning ('{0}: {1}' -f $description, $message)
                     }
                     $result
                 }

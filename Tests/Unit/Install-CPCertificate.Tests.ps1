@@ -140,21 +140,48 @@ Describe 'Install-CPCertificate' {
     }
 
     Context 'fouten' {
-        It 'zet de bindings terug als de controle een ander certificaat ziet, en laat het oude staan' {
+        It 'rollback: zet de bindings terug, verwijdert het nieuwe certificaat en laat het oude staan' {
             $script:mismatches = @([PSCustomObject]@{ BindingInformation = '*:443:kritiek-01.certpilot.local'; Seen = $script:oldThumbprint; Problem = $null })
             $result = New-RenewalResult | Install-CPCertificate -RemoveOldCertificate -WarningAction SilentlyContinue
-            $script:steps | Should -Be @('session WEB1', 'import B', 'set A->B', 'verify', 'set B->A', 'close')
+            $script:steps | Should -Be @('session WEB1', 'import B', 'set A->B', 'verify', 'set B->A', 'get', 'remove', 'close')
+            Should -Invoke Get-CPIisBinding -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Thumbprint -eq ('B' * 40) }
+            Should -Invoke Remove-CPRemoteCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Thumbprint -eq ('B' * 40) }
+            Should -Invoke Remove-CPRemoteCertificate -ModuleName CertPilot -Times 0 -ParameterFilter { $Thumbprint -eq $script:oldThumbprint }
             $result.Result | Should -Be 'Mislukt'
-            $result.Message | Should -Be "Controle mislukt, bindings teruggezet naar $($script:oldThumbprint): *:443:kritiek-01.certpilot.local toont $($script:oldThumbprint)"
+            $result.Message | Should -Be ("Controle mislukt, bindings teruggezet naar $($script:oldThumbprint): *:443:kritiek-01.certpilot.local toont $($script:oldThumbprint)" +
+                '; het nieuwe certificaat is weer verwijderd')
+            $result.NewCertificateRemoved | Should -BeTrue
+            $result.OldCertificateRemoved | Should -BeFalse
             $result.Bindings.Count | Should -Be 0
-            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Level -eq 'Error' }
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Level -eq 'Error' -and $Message -like '*weer verwijderd' }
         }
 
-        It 'meldt het als ook het terugzetten mislukt' {
+        It 'rollback: verwijdert het nieuwe certificaat ook als het omzetten zelf mislukt' {
+            Mock Set-CPIisBinding -ModuleName CertPilot { $script:steps.Add('set mislukt'); throw 'CommitChanges mislukt' }
+            $result = New-RenewalResult | Install-CPCertificate -WarningAction SilentlyContinue
+            $script:steps | Should -Be @('session WEB1', 'import B', 'set mislukt', 'get', 'remove', 'close')
+            $result.Message | Should -Be 'CommitChanges mislukt; het nieuwe certificaat is weer verwijderd'
+            $result.NewCertificateRemoved | Should -BeTrue
+        }
+
+        It 'rollback: laat het nieuwe certificaat staan als ook het terugzetten mislukte en een binding het gebruikt' {
             $script:mismatches = @([PSCustomObject]@{ BindingInformation = '*:443:x'; Seen = $null; Problem = 'actively refused' })
             Mock Set-CPIisBinding -ModuleName CertPilot -ParameterFilter { $NewThumbprint -eq $script:oldThumbprint } { throw 'IIS antwoordt niet' }
+            Mock Get-CPIisBinding -ModuleName CertPilot -ParameterFilter { $Thumbprint -eq ('B' * 40) } { New-Binding -Site 'kritiek-01' -Thumbprint ('B' * 40) }
             $result = New-RenewalResult | Install-CPCertificate -WarningAction SilentlyContinue
             $result.Message | Should -BeLike '*toont geen certificaat (actively refused)*terugzetten naar*mislukte ook: IIS antwoordt niet*Controleer de bindings met de hand*'
+            $result.Message | Should -BeLike '*; het nieuwe certificaat blijft staan, want 1 binding(s) gebruiken het'
+            Should -Invoke Remove-CPRemoteCertificate -ModuleName CertPilot -Times 0
+            $result.NewCertificateRemoved | Should -BeFalse
+        }
+
+        It 'rollback: meldt het als het nieuwe certificaat niet verwijderd kon worden' {
+            $script:mismatches = @([PSCustomObject]@{ BindingInformation = '*:443:x'; Seen = $script:oldThumbprint; Problem = $null })
+            Mock Remove-CPRemoteCertificate -ModuleName CertPilot { throw 'Toegang geweigerd' }
+            $result = New-RenewalResult | Install-CPCertificate -WarningAction SilentlyContinue
+            $result.Result | Should -Be 'Mislukt'
+            $result.Message | Should -BeLike "*; het nieuwe certificaat $('B' * 40) kon niet verwijderd worden (Toegang geweigerd). Verwijder het met de hand."
+            $result.NewCertificateRemoved | Should -BeFalse
         }
 
         It 'waarschuwt als geen binding het oude certificaat gebruikte, en controleert dan niets' {
@@ -176,6 +203,9 @@ Describe 'Install-CPCertificate' {
             $results = @($items | Install-CPCertificate -WarningAction SilentlyContinue)
             $results.Result | Should -Be @('Mislukt', 'Geinstalleerd')
             Should -Invoke Set-CPIisBinding -ModuleName CertPilot -Times 1 -Exactly
+            # Niets geimporteerd, dus ook niets op te ruimen.
+            Should -Invoke Remove-CPRemoteCertificate -ModuleName CertPilot -Times 0
+            $results[0].Message | Should -Be 'Het PFX-bestand bevat X in plaats van B.'
         }
 
         It 'markeert alle certificaten van een onbereikbare server als mislukt, en gaat verder met de volgende server' {
