@@ -928,3 +928,39 @@ De toevoeging van de automatische rollback-functionaliteit in `Install-CPCertifi
   - **Het oude certificaat blijft altijd staan na een mislukking,** ook met `-RemoveOldCertificate`.
 - **Beperking van de test:** met een gestopte W3SVC luistert http.sys niet meer op poort 443, dus de controle zag geen verbinding in plaats van het verkeerde certificaat. Het geval waarin de server wel antwoordt maar het oude certificaat toont, is alleen met de unit-tests getest.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+### Extra 3: HTTP-01 als tweede challenge
+
+- **Datum:** 13 november 2026
+- **Waarom:** mijn voorstel noemt HTTP-01 als extra. Daarmee kan CertPilot een certificaat aanvragen zonder rechten op de DNS-server: de CA haalt een bestand op van de webserver zelf, via poort 80. Wildcardcertificaten kunnen er niet mee.
+
+**Stap 0: kan de CA WEB1 bereiken via poort 80?**
+
+| Test | Resultaat |
+|------|-----------|
+| `busybox` met de standaard-DNS van Docker (192.168.65.7) | `NXDOMAIN`: Docker kent `certpilot.local` niet |
+| `certpilot-ca` nagekeken met `docker inspect` | gestart met `--dns 192.168.56.10`: de CA zoekt namen op via DC1 |
+| `busybox --dns 192.168.56.10`, met een tijdelijk A-record `http-test` | `Address: 192.168.56.20` en `HTTP/1.1 200 OK` |
+
+De CA zoekt namen op via DC1, niet via het hosts-bestand van mijn pc. Voor HTTP-01 heeft elke labosite dus een A-record op DC1 nodig.
+
+**Stap 1: het labo voorbereiden**
+
+De uitbreiding van de lab-infrastructuur – met de toevoeging van het beheerscript `Set-CPLabDnsRecords.ps1` voor automatische A-record registratie op DC1 en de update van `Initialize-CPLab.ps1` voor HTTP-bindingen (`*:80:<naam>`) – is succesvol doorgevoerd en in de praktijk getest: tijdens de praktijktest werden alle 15 A-records correct aangemaakt richting WEB1, liet de lab-reset zien dat elke testsite nu zowel over een HTTPS- als een HTTP-binding beschikt, bevestigde een testcontainer via `busybox wget` en de DNS-server op DC1 dat websites via HTTP bereikbaar zijn, en toonde een herhaalde uitvoer van het DNS-script keurig aan dat alle records netjes als *Overgeslagen* werden herkend omdat ze reeds bestonden.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Set-CPLabDnsRecords.ps1` | 15 keer `Aangemaakt` |
+| `Initialize-CPLab.ps1 -Reset` op WEB1 | `Aangemaakt 15` |
+| Bindings van kritiek-01 | `https *:443:kritiek-01.certpilot.local` en `http *:80:kritiek-01.certpilot.local` |
+| `busybox --dns 192.168.56.10 wget http://kritiek-01.certpilot.local/` | `<h1>kritiek-01.certpilot.local</h1>` |
+| `Set-CPLabDnsRecords.ps1`, tweede keer | 15 keer `Overgeslagen` |
+
+- **Designkeuzes:**
+  - **Een apart script voor de A-records.** `Initialize-CPLab.ps1` draait op WEB1, en van daar kan een sessie niet verder naar DC1 (double hop).
+  - **15 aparte records in plaats van een wildcard `*.certpilot.local`.** Met een wildcard wijst elke tikfout ook naar WEB1, en dat verbergt fouten.
+- **Wat misliep:**
+  - **Mijn eerste test in stap 0 gebruikte de verkeerde DNS-server.** De wegwerpcontainer kreeg de standaard-DNS van Docker, terwijl de echte CA DC1 gebruikt. Met `--dns 192.168.56.10` lukte het.
+  - **`New-PSSession` onderbroken:** daardoor zat in `$s` nog de oude, gesloten sessie, en gaven de volgende opdrachten "Availability is set to None". De blauwe IIS-pagina kwam van de `Default Web Site`, omdat de reset nog niet gebeurd was.
+  - **Het secure channel van WEB1 was weer stuk** ("Access is denied"; `Test-ComputerSecureChannel` gaf `False`). Twee pogingen met `-Repair` mislukten omdat ik het wachtwoord invulde bij de vraag naar de accountnaam. Met de juiste naam gaf `-Repair` nog altijd `False`. De klok (8,5 seconden verschil met DC1) en de domeincontroller (`nltest /dsgetdc`) waren in orde. `Reset-ComputerMachinePassword -Server 192.168.56.10` gevolgd door een herstart loste het op. [aanvullen: wat de oorzaak volgens mij was, bijvoorbeeld WEB1 lang op "saved"]
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
