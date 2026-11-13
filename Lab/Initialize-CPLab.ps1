@@ -8,7 +8,9 @@
 .DESCRIPTION
     Maakt 15 IIS-testsites aan, verdeeld over alle vervalstatussen: 3 vervallen,
     3 kritiek, 4 waarschuwing en 5 OK. Elke site krijgt een eigen sitemap, een
-    self-signed certificaat in LocalMachine\My en een HTTPS-binding met SNI.
+    self-signed certificaat in LocalMachine\My, een HTTPS-binding met SNI en een
+    HTTP-binding op poort 80. Die laatste is voor HTTP-01 (extra 3): de CA haalt
+    daar de challenge op. De A-records op DC1 maakt Set-CPLabDnsRecords.ps1.
 
     Sites die al bestaan worden overgeslagen, dus het script kan veilig opnieuw
     worden uitgevoerd. Mislukt een site, dan wordt het certificaat van die poging
@@ -108,6 +110,7 @@ $certStorePath = 'Cert:\LocalMachine\My'
 
 # Geen exacte drempelwaarden (7 of 30): die schuiven meteen naar een andere status
 # omdat de resterende tijd vanaf het aanmaken afneemt.
+# Dezelfde 15 namen staan in Set-CPLabDnsRecords.ps1. Pas beide lijsten samen aan.
 $sites = @(
     @{ Name = 'vervallen-01';    DaysUntilExpiry = -30 }
     @{ Name = 'vervallen-02';    DaysUntilExpiry = -5 }
@@ -226,6 +229,9 @@ foreach ($site in $sites) {
                 -CertificateThumbPrint $createdCertificate.Thumbprint `
                 -CertStoreLocation $certStorePath `
                 -SslFlag Sni | Out-Null
+
+            # Voor HTTP-01: de CA haalt de challenge op via http://<naam>/.well-known/acme-challenge/.
+            New-IISSiteBinding -Name $site.Name -BindingInformation ('*:80:{0}' -f $hostName) -Protocol http | Out-Null
 
             $outcome = 'Aangemaakt'
         }
