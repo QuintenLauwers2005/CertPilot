@@ -983,3 +983,31 @@ De implementatie van de **HTTP-01 ACME-challenge** (`Add-CPHttpChallenge.ps1`, `
   - **Het token moet base64url zijn** (`^[A-Za-z0-9_-]+$`), zodat een token nooit naar een bestand buiten de map kan wijzen.
   - **De `web.config` krijgt de markering "CertPilot: voor HTTP-01".** Alleen die wordt opgeruimd; een eigen `web.config` of andere bestanden blijven staan.
   - **De waarde komt nooit in het log,** net zoals de TXT-waarden bij DNS-01.
+
+**Stap 3: HTTP-01 in de aanvraag**
+
+De integratie van de HTTP-01 challenge in de ACME-provider en de vernieuwingspipeline van de CertPilot-module (Acme.ps1, Invoke-CPCertificateRenewal.ps1, Import-CPConfiguration.ps1 en de configuratievoorbeelden, ondersteund door 23 nieuwe unit tests) is succesvol doorgevoerd en in de praktijk getest.
+
+Tijdens de live test op WEB1 verliep de keten vlekkeloos: na het resetten van de labomgeving en het aanvragen van een nieuw certificaat voor kritiek-01 via -Challenge Http01, werd het certificaat automatisch aangevraagd, geïnstalleerd en gekoppeld, terwijl het IIS-logboek op WEB1 feitelijk bevestigde dat zowel de verificatie vanaf de pc (Wait-CPHttpChallenge) als de ophaalactie van de CA met status 200 OK succesvol waren afgerond. De challenge-map werd na afloop netjes opgeruimd (False), en het CertPilot-logboek legde de HTTP-01 stappen correct vast zonder vermelding van DNS TXT-records.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Invoke-CPCertificateRenewal -Challenge Http01` voor kritiek-01 | `Aangevraagd`, nieuwe thumbprint `06740BA64BC344F1F4CB249F7485B5B02DA872D7`, geldig tot 30 december 2026 (47 dagen) |
+| `Install-CPCertificate -RemoveOldCertificate` | `Geinstalleerd`, "1 binding(s) omgezet, oud certificaat verwijderd" |
+| IIS-log van kritiek-01, 19:15:39 (UTC) | `GET /.well-known/acme-challenge/zoHr...` van 192.168.56.1 met `PowerShell/7.6.10` (mijn pc) en met `Go-http-client/1.1` (step-ca), allebei `200` |
+| `Test-Path ...\kritiek-01\.well-known` | `False` |
+| Log van CertPilot | "met HTTP-01", "HTTP-01-challenge ... geplaatst", "verwijderd, met de map", "Certificaat uitgegeven"; geen TXT-record |
+| Unit-tests | 360 geslaagd, 0 mislukt, codedekking 94,3%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **Dns01 blijft de standaard.** Zonder `-Challenge` of `Acme.Challenge` werkt alles zoals voor extra 3.
+  - **Bij HTTP-01 is de webserver de server uit de inventaris.** Er is niets extra in te vullen.
+  - **`-DnsCredential` heet nu `-Credential`,** omdat het account ook voor de webserver dient. De oude naam werkt nog als alias.
+  - **Een wildcard of een ontbrekende instelling geeft een fout voor er iets naar de CA gaat.** In `Invoke-CPCertificateRenewal` wordt een certificaat met een wildcardnaam overgeslagen.
+  - **Een keuze voor alle servers samen.** Een keuze per server is een mogelijke uitbreiding.
+- **Vaststellingen:**
+  - **De CA kwam via 192.168.56.1,** het adres van mijn pc in het labonetwerk: Docker stuurt het verkeer van de container door via de pc.
+  - **IIS schrijft zijn log in UTC:** 19:15 in de IIS-log is 20:15 in het log van CertPilot.
+  - **De CA kwam in dezelfde seconde als de eigen controle.** Het bestand stond er dus al toen de CA keek; daarom gebeurt de eigen controle eerst.
+- **Wat misliep:** de mocks in de unit tests houden de controle op het token van `Add-CPHttpChallenge`. Een nagebootst token met punten werd geweigerd; ik paste het token in de test aan. Zo bleek ook dat die controle in de hele keten werkt.
+- **Bron:** Mijn eigen testuitvoer, IIS-log van WEB1, RFC 8555 (ACME, deel 8.3 over HTTP-01), Claude Code.
