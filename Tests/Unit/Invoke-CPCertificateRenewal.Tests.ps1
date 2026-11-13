@@ -109,18 +109,19 @@ Describe 'Invoke-CPCertificateRenewal' {
 
             Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
                 ($DnsName -join ',') -eq 'kritiek-02.certpilot.local,www.certpilot.local' -and
-                $DirectoryUrl -eq 'https://localhost:9000/acme/acme/directory' -and $ZoneName -eq 'certpilot.local' -and $DnsServer -eq '192.168.56.10'
+                $DirectoryUrl -eq 'https://localhost:9000/acme/acme/directory' -and $ZoneName -eq 'certpilot.local' -and $DnsServer -eq '192.168.56.10' -and
+                $Challenge -eq 'Dns01' -and -not $PesterBoundParameters.ContainsKey('WebServer')
             }
         }
 
-        It 'gebruikt -Credential als account voor DNS' {
+        It 'gebruikt -Credential als account voor de challenge' {
             $null = $script:items[1] | Invoke-CPCertificateRenewal @settings -Credential $adminCredential
-            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $DnsCredential.UserName -eq 'CERTPILOT\admin' }
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\admin' }
         }
 
         It 'aanvaardt ook -DnsCredential als naam voor dat account' {
             $null = $script:items[1] | Invoke-CPCertificateRenewal @settings -DnsCredential $adminCredential
-            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $DnsCredential.UserName -eq 'CERTPILOT\admin' }
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\admin' }
         }
 
         It 'installeert zelf niets' {
@@ -166,7 +167,7 @@ Describe 'Invoke-CPCertificateRenewal' {
 
         It 'zegt welke instellingen ontbreken zonder parameters en zonder configuratie' {
             { $script:items | Invoke-CPCertificateRenewal } |
-                Should -Throw -ExpectedMessage 'Er ontbreken instellingen om te vernieuwen: -DirectoryUrl (Acme.DirectoryUrl), -ZoneName (Acme.DnsZone), -DnsServer (Acme.DnsServer).*'
+                Should -Throw -ExpectedMessage 'Er ontbreken instellingen om te vernieuwen met Dns01: -DirectoryUrl (Acme.DirectoryUrl), -ZoneName (Acme.DnsZone), -DnsServer (Acme.DnsServer).*'
         }
 
         It 'neemt ontbrekende instellingen uit het blok Acme van de configuratie' {
@@ -191,6 +192,61 @@ Describe 'Invoke-CPCertificateRenewal' {
             $results = @('tekst', $script:items[3] | Invoke-CPCertificateRenewal @settings -ErrorAction SilentlyContinue -ErrorVariable inputErrors)
             $inputErrors | Should -HaveCount 1
             $script:requested | Should -Be @('kritiek-01.certpilot.local')
+        }
+    }
+
+    Context 'HTTP-01' {
+        It 'vraagt aan met HTTP-01 op de server uit de inventaris, zonder DNS-instellingen' {
+            $item = New-StatusItem -Name 'kritiek-02' -DaysRemaining 3 -Status 'Kritiek' -Computer '192.168.56.20'
+            $result = $item | Invoke-CPCertificateRenewal -DirectoryUrl 'https://ca/dir' -Challenge Http01
+            $result.Result | Should -Be 'Aangevraagd'
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $Challenge -eq 'Http01' -and $WebServer -eq '192.168.56.20' -and
+                -not $PesterBoundParameters.ContainsKey('ZoneName') -and -not $PesterBoundParameters.ContainsKey('DnsServer')
+            }
+        }
+
+        It 'slaat een certificaat met een wildcardnaam over' {
+            $item = New-StatusItem -Name 'wild' -DaysRemaining 3 -Status 'Kritiek' -DnsNames @('*.certpilot.local', 'certpilot.local')
+            $result = $item | Invoke-CPCertificateRenewal -DirectoryUrl 'https://ca/dir' -Challenge Http01
+            $result.Result | Should -Be 'Overgeslagen'
+            $result.Message | Should -Be 'HTTP-01 kan geen wildcard aanvragen (*.certpilot.local)'
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 0
+        }
+
+        It 'controleert de zone niet: een naam buiten DnsZone kan met HTTP-01' {
+            $item = New-StatusItem -Name 'x' -DaysRemaining 3 -Status 'Kritiek' -DnsNames @('www.voorbeeld.be')
+            $result = $item | Invoke-CPCertificateRenewal @settings -Challenge Http01
+            $result.Result | Should -Be 'Aangevraagd'
+        }
+
+        It 'neemt de challenge uit de configuratie, en dan zijn DnsZone en DnsServer niet nodig' {
+            $configPath = 'TestDrive:\CertPilot-http.psd1'
+            Set-Content -Path $configPath -Value @(
+                "@{ Servers = @('WEB1'); CriticalDays = 7; WarningDays = 16; LogPath = 'logs'; ReportPath = 'rapporten'"
+                "   Acme = @{ DirectoryUrl = 'https://ca.example/dir'; Challenge = 'Http01' } }"
+            )
+            $null = $script:items[1] | Invoke-CPCertificateRenewal -ConfigurationPath $configPath
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $Challenge -eq 'Http01' -and $WebServer -eq 'WEB1' -and $DirectoryUrl -eq 'https://ca.example/dir'
+            }
+        }
+
+        It 'geeft de parameter voorrang op de configuratie' {
+            $configPath = 'TestDrive:\CertPilot-http2.psd1'
+            Set-Content -Path $configPath -Value @(
+                "@{ Servers = @('WEB1'); CriticalDays = 7; WarningDays = 16; LogPath = 'logs'; ReportPath = 'rapporten'"
+                "   Acme = @{ DirectoryUrl = 'https://ca.example/dir'; Challenge = 'Http01'; DnsZone = 'certpilot.local'; DnsServer = 'dc1' } }"
+            )
+            $null = $script:items[1] | Invoke-CPCertificateRenewal -ConfigurationPath $configPath -Challenge Dns01
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $Challenge -eq 'Dns01' -and $DnsServer -eq 'dc1'
+            }
+        }
+
+        It 'vraagt voor DNS-01 nog altijd DnsZone en DnsServer' {
+            { $script:items | Invoke-CPCertificateRenewal -DirectoryUrl 'https://ca/dir' -Challenge Dns01 } |
+                Should -Throw -ExpectedMessage 'Er ontbreken instellingen om te vernieuwen met Dns01: -ZoneName (Acme.DnsZone), -DnsServer (Acme.DnsServer).*'
         }
     }
 

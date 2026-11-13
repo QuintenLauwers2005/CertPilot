@@ -108,17 +108,36 @@ function Import-CPConfiguration {
 
     $acme = $null
     if ($data.ContainsKey('Acme')) {
-        $acmeKeys = 'DirectoryUrl', 'DnsZone', 'DnsServer'
+        $acmeKeys = 'DirectoryUrl', 'Challenge', 'DnsZone', 'DnsServer'
+        $challengeValues = 'Dns01', 'Http01'
         if ($data.Acme -isnot [hashtable]) {
-            $problems.Add('Acme moet een blok @{ ... } zijn met DirectoryUrl, DnsZone en DnsServer.')
+            $problems.Add('Acme moet een blok @{ ... } zijn met DirectoryUrl, en voor DNS-01 ook DnsZone en DnsServer.')
         }
         else {
             $acmeValid = $true
-            foreach ($key in $acmeKeys) {
+
+            # Challenge is optioneel; zonder is het Dns01, zoals voor deze sleutel bestond.
+            $challenge = 'Dns01'
+            if ($data.Acme.ContainsKey('Challenge')) {
+                $challenge = $data.Acme.Challenge
+                if ($challenge -notin $challengeValues) {
+                    $problems.Add(('Acme.Challenge moet {0} zijn, maar is "{1}".' -f ($challengeValues -join ' of '), $challenge))
+                    $acmeValid = $false
+                }
+            }
+
+            # DnsZone en DnsServer zijn alleen nodig voor DNS-01, maar mogen er altijd staan.
+            $requiredKeys = @('DirectoryUrl')
+            if ($challenge -eq 'Dns01') {
+                $requiredKeys += 'DnsZone', 'DnsServer'
+            }
+            foreach ($key in 'DirectoryUrl', 'DnsZone', 'DnsServer') {
                 $value = $data.Acme[$key]
                 if (-not $data.Acme.ContainsKey($key)) {
-                    $problems.Add(('Acme.{0} ontbreekt in de configuratie.' -f $key))
-                    $acmeValid = $false
+                    if ($key -in $requiredKeys) {
+                        $problems.Add(('Acme.{0} ontbreekt in de configuratie.' -f $key))
+                        $acmeValid = $false
+                    }
                 }
                 elseif ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
                     $problems.Add(('Acme.{0} moet een niet-lege tekst zijn.' -f $key))
@@ -137,6 +156,7 @@ function Import-CPConfiguration {
             if ($acmeValid) {
                 $acme = [PSCustomObject]@{
                     DirectoryUrl = $data.Acme.DirectoryUrl
+                    Challenge    = $challenge
                     DnsZone      = $data.Acme.DnsZone
                     DnsServer    = $data.Acme.DnsServer
                 }

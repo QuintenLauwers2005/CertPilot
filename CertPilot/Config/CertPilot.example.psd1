@@ -25,9 +25,15 @@
     ReportPath   = '..\reports'
 
     # Optioneel, alleen nodig voor Invoke-CPCertificateRenewal: waar CertPilot nieuwe
-    # certificaten aanvraagt (ACME), en waar het de TXT-records voor DNS-01 zet.
+    # certificaten aanvraagt (ACME), en hoe het bewijst dat de namen van ons zijn.
+    #
+    # Challenge: Dns01 (de standaard) zet een TXT-record op de DNS-server in DnsZone en
+    # DnsServer. Http01 zet een bestand op de webserver zelf; de CA haalt het op via
+    # http://<naam>/.well-known/acme-challenge/, dus elke site heeft een http-binding op
+    # poort 80 nodig. Http01 heeft geen DnsZone of DnsServer nodig, en kan geen wildcards.
     Acme         = @{
         DirectoryUrl = 'https://localhost:9000/acme/acme/directory'
+        Challenge    = 'Dns01'
         DnsZone      = 'certpilot.local'
         DnsServer    = '192.168.56.10'
     }

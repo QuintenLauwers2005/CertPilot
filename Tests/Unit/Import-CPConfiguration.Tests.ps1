@@ -119,9 +119,25 @@ Describe 'Import-CPConfiguration' {
             $config.Acme.DirectoryUrl | Should -Be 'https://localhost:9000/acme/acme/directory'
             $config.Acme.DnsZone | Should -Be 'certpilot.local'
             $config.Acme.DnsServer | Should -Be '192.168.56.10'
+            $config.Acme.Challenge | Should -Be 'Dns01'
+        }
+
+        It 'aanvaardt Http01 zonder DnsZone en DnsServer' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Acme = "@{ DirectoryUrl = 'https://ca/dir'; Challenge = 'Http01' }" })
+            $config.Acme.Challenge | Should -Be 'Http01'
+            $config.Acme.DnsZone | Should -BeNullOrEmpty
+        }
+
+        It 'aanvaardt Dns01 als expliciete keuze' {
+            $acme = "@{ DirectoryUrl = 'https://ca/dir'; Challenge = 'Dns01'; DnsZone = 'certpilot.local'; DnsServer = 'dc1' }"
+            (Import-CPConfiguration -Path (New-ConfigFile -Values @{ Acme = $acme })).Acme.Challenge | Should -Be 'Dns01'
         }
 
         It 'weigert <Omschrijving>' -TestCases @(
+            @{ Omschrijving = 'een onbekende challenge'; Acme = "@{ DirectoryUrl = 'https://ca/dir'; Challenge = 'TlsAlpn01' }"; Message = '*Acme.Challenge moet Dns01 of Http01 zijn, maar is "TlsAlpn01"*' }
+            @{ Omschrijving = 'Dns01 zonder DnsZone'; Acme = "@{ DirectoryUrl = 'https://ca/dir'; Challenge = 'Dns01'; DnsServer = 'dc1' }"; Message = '*Acme.DnsZone ontbreekt in de configuratie*' }
+            @{ Omschrijving = 'Http01 met een lege DnsServer'; Acme = "@{ DirectoryUrl = 'https://ca/dir'; Challenge = 'Http01'; DnsServer = '' }"; Message = '*Acme.DnsServer moet een niet-lege tekst zijn*' }
+            @{ Omschrijving = 'Http01 zonder DirectoryUrl'; Acme = "@{ Challenge = 'Http01' }"; Message = '*Acme.DirectoryUrl ontbreekt in de configuratie*' }
             @{ Omschrijving = 'een ontbrekende DnsServer'; Acme = "@{ DirectoryUrl = 'https://ca/dir'; DnsZone = 'certpilot.local' }"; Message = '*Acme.DnsServer ontbreekt in de configuratie*' }
             @{ Omschrijving = 'een lege DnsZone'; Acme = "@{ DirectoryUrl = 'https://ca/dir'; DnsZone = ''; DnsServer = 'dc1' }"; Message = '*Acme.DnsZone moet een niet-lege tekst zijn*' }
             @{ Omschrijving = 'een adres zonder https'; Acme = "@{ DirectoryUrl = 'http://ca/dir'; DnsZone = 'certpilot.local'; DnsServer = 'dc1' }"; Message = '*Acme.DirectoryUrl moet met https:// beginnen*' }

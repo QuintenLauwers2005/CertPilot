@@ -4,6 +4,9 @@ BeforeAll {
     . "$PSScriptRoot\..\..\CertPilot\Private\Add-CPDnsTxtRecord.ps1"
     . "$PSScriptRoot\..\..\CertPilot\Private\Remove-CPDnsTxtRecord.ps1"
     . "$PSScriptRoot\..\..\CertPilot\Private\Wait-CPDnsTxtRecord.ps1"
+    . "$PSScriptRoot\..\..\CertPilot\Private\Add-CPHttpChallenge.ps1"
+    . "$PSScriptRoot\..\..\CertPilot\Private\Wait-CPHttpChallenge.ps1"
+    . "$PSScriptRoot\..\..\CertPilot\Private\Remove-CPHttpChallenge.ps1"
     . "$PSScriptRoot\..\..\CertPilot\Providers\Acme.ps1"
 
     # Lege versies van de cmdlets van Posh-ACME. Posh-ACME staat niet op de CI-server,
@@ -22,15 +25,20 @@ BeforeAll {
     function Complete-PAOrder { [CmdletBinding()] param($Order) }
 
     function New-Authorization {
-        param([string]$Name, [string]$Status = 'pending', [string]$ErrorDetail)
-        $challenge = [PSCustomObject]@{ type = 'dns-01'; error = $null }
-        if ($ErrorDetail) { $challenge.error = [PSCustomObject]@{ detail = $ErrorDetail } }
+        param([string]$Name, [string]$Status = 'pending', [string]$ErrorDetail, [string]$ErrorType = 'dns-01')
+        $challenges = foreach ($type in 'dns-01', 'http-01') {
+            $challenge = [PSCustomObject]@{ type = $type; error = $null }
+            if ($ErrorDetail -and $type -eq $ErrorType) { $challenge.error = [PSCustomObject]@{ detail = $ErrorDetail } }
+            $challenge
+        }
         [PSCustomObject]@{
-            identifier = [PSCustomObject]@{ type = 'dns'; value = $Name }
-            status     = $Status
-            DNS01Token = "token-$Name"
-            DNS01Url   = "https://ca/challenge/$Name"
-            challenges = @($challenge)
+            identifier  = [PSCustomObject]@{ type = 'dns'; value = $Name }
+            status      = $Status
+            DNS01Token  = "token-$Name"
+            DNS01Url    = "https://ca/challenge/$Name"
+            HTTP01Token = "httptoken_$($Name -replace '[^A-Za-z0-9]', '-')"
+            HTTP01Url   = "https://ca/http/$Name"
+            challenges  = @($challenges)
         }
     }
 
@@ -67,6 +75,9 @@ Describe 'Request-CPAcmeCertificate' {
         Mock Wait-CPDnsTxtRecord { $script:steps.Add("wait $RecordName") }
         Mock Send-ChallengeAck { $script:steps.Add("ack $ChallengeUrl"); $script:acknowledged = $true }
         Mock Remove-CPDnsTxtRecord { $script:steps.Add("remove $RecordName") }
+        Mock Add-CPHttpChallenge { $script:steps.Add("http-add $DnsName") }
+        Mock Wait-CPHttpChallenge { $script:steps.Add("http-wait $DnsName") }
+        Mock Remove-CPHttpChallenge { $script:steps.Add("http-remove $DnsName") }
         Mock Get-PAOrder { [PSCustomObject]@{ Name = $Name; status = $(if ($script:steps -contains 'finalize') { 'valid' } else { 'ready' }) } }
         Mock Submit-OrderFinalize { $script:steps.Add('finalize') }
         Mock Complete-PAOrder {
@@ -244,6 +255,102 @@ Describe 'Request-CPAcmeCertificate' {
         It 'weigert een directory-adres zonder https' {
             { Request-CPAcmeCertificate @requestParameters -DirectoryUrl 'http://localhost:9000/acme/acme/directory' } | Should -Throw
         }
+    }
+
+    Context 'HTTP-01' {
+        BeforeEach {
+            $script:httpParameters = @{
+                DnsName      = 'web1.certpilot.local'
+                DirectoryUrl = 'https://localhost:9000/acme/acme/directory'
+                Challenge    = 'Http01'
+                WebServer    = '192.168.56.20'
+            }
+        }
+
+        It 'doorloopt de stappen met de HTTP-functies, en raakt DNS niet aan' {
+            $result = Request-CPAcmeCertificate @httpParameters
+            $script:steps | Should -Be @(
+                'http-add web1.certpilot.local'
+                'http-wait web1.certpilot.local'
+                'ack https://ca/http/web1.certpilot.local'
+                'http-remove web1.certpilot.local'
+                'finalize'
+                'complete'
+            )
+            Should -Invoke Add-CPDnsTxtRecord -Times 0
+            Should -Invoke Remove-CPDnsTxtRecord -Times 0
+            $result.Thumbprint | Should -Be 'ABC123'
+        }
+
+        It 'gebruikt de key authorization zonder -ForDNS, met het HTTP-01-token' {
+            $null = Request-CPAcmeCertificate @httpParameters
+            Should -Invoke Get-KeyAuthorization -Times 1 -Exactly -ParameterFilter { $Token -eq 'httptoken_web1-certpilot-local' -and -not $ForDNS }
+            Should -Invoke Add-CPHttpChallenge -Times 1 -Exactly -ParameterFilter {
+                $ComputerName -eq '192.168.56.20' -and $DnsName -eq 'web1.certpilot.local' -and
+                $Token -eq 'httptoken_web1-certpilot-local' -and $Value -eq 'txt-httptoken_web1-certpilot-local'
+            }
+            Should -Invoke Wait-CPHttpChallenge -Times 1 -Exactly -ParameterFilter { $Value -eq 'txt-httptoken_web1-certpilot-local' }
+        }
+
+        It 'plaatst per naam een bestand, en wacht op alle bestanden voor de CA controleert' {
+            $script:names = @('web1.certpilot.local', 'www.certpilot.local')
+            $null = Request-CPAcmeCertificate @httpParameters -DnsName 'web1.certpilot.local', 'www.certpilot.local'
+            $script:steps[0..3] | Should -Be @('http-add web1.certpilot.local', 'http-add www.certpilot.local', 'http-wait web1.certpilot.local', 'http-wait www.certpilot.local')
+        }
+
+        It 'geeft Credential door aan de webserver, ook via de oude naam DnsCredential' {
+            $credential = New-Object System.Management.Automation.PSCredential ('CERTPILOT\Administrator', (ConvertTo-SecureString 'x' -AsPlainText -Force))
+            $null = Request-CPAcmeCertificate @httpParameters -DnsCredential $credential
+            Should -Invoke Add-CPHttpChallenge -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\Administrator' }
+            Should -Invoke Remove-CPHttpChallenge -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\Administrator' }
+        }
+
+        It 'geeft de reden van de CA door uit de http-01-challenge, en ruimt op' {
+            Mock Get-PAAuthorization {
+                $status = if ($script:acknowledged) { 'invalid' } else { 'pending' }
+                New-Authorization -Name 'web1.certpilot.local' -Status $status -ErrorType 'http-01' -ErrorDetail 'Connection refused'
+            }
+            { Request-CPAcmeCertificate @httpParameters } |
+                Should -Throw -ExpectedMessage 'ACME-aanvraag voor web1.certpilot.local mislukt: De CA keurde de HTTP-01-challenge af. web1.certpilot.local: Connection refused'
+            Should -Invoke Remove-CPHttpChallenge -Times 1 -Exactly
+            Should -Invoke Complete-PAOrder -Times 0
+        }
+
+        It 'laat de CA niet controleren als het bestand niet bereikbaar is, en ruimt op' {
+            Mock Wait-CPHttpChallenge { throw [System.TimeoutException]::new('gaf de verwachte inhoud niet') }
+            { Request-CPAcmeCertificate @httpParameters } | Should -Throw -ExpectedMessage '*gaf de verwachte inhoud niet*'
+            Should -Invoke Send-ChallengeAck -Times 0
+            Should -Invoke Remove-CPHttpChallenge -Times 1 -Exactly
+        }
+
+        It 'ruimt niets op als het plaatsen al mislukte' {
+            Mock Add-CPHttpChallenge { throw 'geen site met een http-binding op poort 80' }
+            { Request-CPAcmeCertificate @httpParameters } | Should -Throw -ExpectedMessage '*geen site met een http-binding*'
+            Should -Invoke Remove-CPHttpChallenge -Times 0
+        }
+
+        It 'weigert een wildcard voor er iets naar de CA gaat' {
+            { Request-CPAcmeCertificate @httpParameters -DnsName '*.certpilot.local' } |
+                Should -Throw -ExpectedMessage 'HTTP-01 kan geen wildcardcertificaat aanvragen (`*.certpilot.local). Gebruik DNS-01.'
+            Should -Invoke Set-PAServer -Times 0
+        }
+
+        It 'weigert HTTP-01 zonder -WebServer' {
+            $httpParameters.Remove('WebServer')
+            { Request-CPAcmeCertificate @httpParameters } | Should -Throw -ExpectedMessage 'Voor HTTP-01 is -WebServer nodig.'
+            Should -Invoke Set-PAServer -Times 0
+        }
+
+        It 'logt welke challenge gebruikt wordt' {
+            $null = Request-CPAcmeCertificate @httpParameters
+            Should -Invoke Write-CPLog -Times 1 -Exactly -ParameterFilter { $Message -like 'ACME-aanvraag gestart voor web1.certpilot.local*met HTTP-01' }
+        }
+    }
+
+    It 'weigert DNS-01 zonder zone of DNS-server' {
+        { Request-CPAcmeCertificate -DnsName 'web1.certpilot.local' -DirectoryUrl 'https://ca/dir' -ZoneName 'certpilot.local' } |
+            Should -Throw -ExpectedMessage 'Voor DNS-01 zijn -ZoneName en -DnsServer nodig.'
+        Should -Invoke Set-PAServer -Times 0
     }
 
     It 'doet niets met -WhatIf' {

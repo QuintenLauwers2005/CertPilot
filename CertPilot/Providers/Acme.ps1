@@ -1,5 +1,6 @@
 <#
-    Provider: ACME (bijvoorbeeld step-ca of Let's Encrypt), met DNS-01 op Windows DNS.
+    Provider: ACME (bijvoorbeeld step-ca of Let's Encrypt), met DNS-01 op Windows DNS
+    of HTTP-01 op een IIS-webserver.
 
     Afspraak voor elke provider in deze map, zodat er later een andere CA bij kan
     zonder dat de rest van CertPilot verandert:
@@ -12,21 +13,26 @@
 function Request-CPAcmeCertificate {
     <#
     .SYNOPSIS
-        Vraagt een certificaat aan bij een ACME-server, met DNS-01 op een Windows DNS-server.
+        Vraagt een certificaat aan bij een ACME-server, met DNS-01 of HTTP-01.
     .DESCRIPTION
         Stuurt de stappen van ACME zelf aan met de bouwstenen van Posh-ACME, zodat
-        CertPilot tussen de stappen de TXT-records op de DNS-server kan zetten:
+        CertPilot tussen de stappen de challenges kan plaatsen:
 
           1. de ACME-server kiezen en een geldig account gebruiken of aanmaken;
           2. een order aanmaken (New-PAOrder), met elke keer een nieuwe sleutel;
-          3. per naam de TXT-waarde berekenen (Get-KeyAuthorization -ForDNS) en het
-             record aanmaken op de DNS-server (Add-CPDnsTxtRecord);
-          4. wachten tot de DNS-server elk record geeft (Wait-CPDnsTxtRecord), want
-             de CA controleert maar een keer;
+          3. per naam de waarde berekenen (Get-KeyAuthorization) en de challenge
+             plaatsen: een TXT-record op de DNS-server (DNS-01, Add-CPDnsTxtRecord)
+             of een bestand op de webserver (HTTP-01, Add-CPHttpChallenge);
+          4. wachten tot elke challenge zichtbaar is (Wait-CPDnsTxtRecord of
+             Wait-CPHttpChallenge), want de CA controleert maar een keer;
           5. de CA laten controleren (Send-ChallengeAck) en wachten tot elke
              autorisatie geldig is;
-          6. de TXT-records altijd opruimen, ook na een fout;
+          6. de challenges altijd opruimen, ook na een fout;
           7. de order afronden (Submit-OrderFinalize, Complete-PAOrder).
+
+        DNS-01 heeft rechten op de DNS-server nodig en werkt ook voor wildcards.
+        HTTP-01 heeft alleen de webserver nodig, met een http-binding op poort 80
+        voor elke naam, maar kan geen wildcards.
 
         Het PFX-bestand met de volledige keten krijgt een willekeurig wachtwoord in
         plaats van het bekende standaardwachtwoord van Posh-ACME.
@@ -38,12 +44,17 @@ function Request-CPAcmeCertificate {
         De naam of namen voor het certificaat. De eerste is de hoofdnaam.
     .PARAMETER DirectoryUrl
         Het adres van de ACME-directory, bijvoorbeeld https://localhost:9000/acme/acme/directory.
+    .PARAMETER Challenge
+        Dns01 (de standaard) of Http01.
     .PARAMETER ZoneName
-        De DNS-zone waarin de TXT-records komen, bijvoorbeeld certpilot.local.
+        Voor DNS-01: de DNS-zone waarin de TXT-records komen, bijvoorbeeld certpilot.local.
     .PARAMETER DnsServer
-        De Windows DNS-server voor die zone.
-    .PARAMETER DnsCredential
-        Een account dat TXT-records mag aanmaken in de zone.
+        Voor DNS-01: de Windows DNS-server voor die zone.
+    .PARAMETER WebServer
+        Voor HTTP-01: de IIS-webserver met de sites, bijvoorbeeld 192.168.56.20.
+    .PARAMETER Credential
+        Voor DNS-01 een account dat TXT-records mag aanmaken in de zone; voor HTTP-01
+        een account met adminrechten op de webserver. De oude naam DnsCredential werkt ook.
     .PARAMETER KeyLength
         Het soort sleutel voor het certificaat.
     .PARAMETER ValidationTimeoutSeconds
@@ -62,17 +73,22 @@ function Request-CPAcmeCertificate {
         [ValidatePattern('^https://')]
         [string]$DirectoryUrl,
 
-        [Parameter(Mandatory)]
+        [ValidateSet('Dns01', 'Http01')]
+        [string]$Challenge = 'Dns01',
+
         [ValidateNotNullOrEmpty()]
         [string]$ZoneName,
 
-        [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]$DnsServer,
 
+        [ValidateNotNullOrEmpty()]
+        [string]$WebServer,
+
+        [Alias('DnsCredential')]
         [System.Management.Automation.PSCredential]
         [System.Management.Automation.Credential()]
-        $DnsCredential = [System.Management.Automation.PSCredential]::Empty,
+        $Credential = [System.Management.Automation.PSCredential]::Empty,
 
         [ValidateSet('2048', '3072', '4096', 'ec-256', 'ec-384')]
         [string]$KeyLength = '2048',
@@ -82,6 +98,21 @@ function Request-CPAcmeCertificate {
     )
 
     $mainName = $DnsName[0]
+
+    # Eerst nakijken of alles er is, zodat er niets naar de CA gaat bij een fout in de opdracht.
+    if ($Challenge -eq 'Dns01' -and -not ($ZoneName -and $DnsServer)) {
+        throw 'Voor DNS-01 zijn -ZoneName en -DnsServer nodig.'
+    }
+    if ($Challenge -eq 'Http01') {
+        if (-not $WebServer) {
+            throw 'Voor HTTP-01 is -WebServer nodig.'
+        }
+        $wildcards = @($DnsName | Where-Object { $_.StartsWith('*.') })
+        if ($wildcards) {
+            throw ('HTTP-01 kan geen wildcardcertificaat aanvragen ({0}). Gebruik DNS-01.' -f ($wildcards -join ', '))
+        }
+    }
+
     if (-not $PSCmdlet.ShouldProcess(($DnsName -join ', '), 'Certificaat aanvragen bij ' + $DirectoryUrl)) {
         return
     }
@@ -96,10 +127,19 @@ function Request-CPAcmeCertificate {
         }
     }
 
-    $dnsParameters = @{ ZoneName = $ZoneName; DnsServer = $DnsServer }
-    if ($DnsCredential -ne [System.Management.Automation.PSCredential]::Empty) {
-        $dnsParameters.Credential = $DnsCredential
+    # Wat elke challenge nodig heeft om te plaatsen en op te ruimen.
+    if ($Challenge -eq 'Dns01') {
+        $placeParameters = @{ ZoneName = $ZoneName; DnsServer = $DnsServer }
+        $challengeType = 'dns-01'
     }
+    else {
+        $placeParameters = @{ ComputerName = $WebServer }
+        $challengeType = 'http-01'
+    }
+    if ($Credential -ne [System.Management.Automation.PSCredential]::Empty) {
+        $placeParameters.Credential = $Credential
+    }
+    $challengeLabel = $challengeType.ToUpperInvariant()
 
     # Willekeurig wachtwoord voor het PFX-bestand. Het wordt teken per teken in een
     # SecureString gezet, zodat het nooit als gewone tekst in een variabele staat.
@@ -111,8 +151,8 @@ function Request-CPAcmeCertificate {
     }
     $pfxPassword.MakeReadOnly()
 
-    $createdRecords = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
-    Write-CPLog -Level Info -Message ('ACME-aanvraag gestart voor {0} bij {1}' -f ($DnsName -join ', '), $DirectoryUrl)
+    $created = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+    Write-CPLog -Level Info -Message ('ACME-aanvraag gestart voor {0} bij {1}, met {2}' -f ($DnsName -join ', '), $DirectoryUrl, $challengeLabel)
 
     try {
         # 1. Server en account.
@@ -134,22 +174,40 @@ function Request-CPAcmeCertificate {
             $authorizations = @(Get-PAAuthorization -AuthURLs $order.authorizations -ErrorAction Stop)
 
             foreach ($authorization in $authorizations | Where-Object { $_.status -eq 'pending' }) {
-                # Ook voor *.voorbeeld.local staat het record op _acme-challenge.voorbeeld.local.
-                $record = @{
-                    RecordName = '_acme-challenge.' + $authorization.identifier.value
-                    Value      = Get-KeyAuthorization -Token $authorization.DNS01Token -ForDNS -ErrorAction Stop
-                    Url        = $authorization.DNS01Url
+                $name = $authorization.identifier.value
+                if ($Challenge -eq 'Dns01') {
+                    # Ook voor *.voorbeeld.local staat het record op _acme-challenge.voorbeeld.local.
+                    $item = @{
+                        RecordName = '_acme-challenge.' + $name
+                        Value      = Get-KeyAuthorization -Token $authorization.DNS01Token -ForDNS -ErrorAction Stop
+                        Url        = $authorization.DNS01Url
+                    }
+                    Add-CPDnsTxtRecord -RecordName $item.RecordName -Value $item.Value @placeParameters
                 }
-                Add-CPDnsTxtRecord -RecordName $record.RecordName -Value $record.Value @dnsParameters
-                $createdRecords.Add($record)
+                else {
+                    # Voor HTTP-01 is de waarde de key authorization zelf, zonder hash.
+                    $item = @{
+                        DnsName = $name
+                        Token   = $authorization.HTTP01Token
+                        Value   = Get-KeyAuthorization -Token $authorization.HTTP01Token -ErrorAction Stop
+                        Url     = $authorization.HTTP01Url
+                    }
+                    Add-CPHttpChallenge -DnsName $item.DnsName -Token $item.Token -Value $item.Value @placeParameters -Confirm:$false
+                }
+                $created.Add($item)
             }
 
-            foreach ($record in $createdRecords) {
-                Wait-CPDnsTxtRecord -RecordName $record.RecordName -Value $record.Value -DnsServer $DnsServer
+            foreach ($item in $created) {
+                if ($Challenge -eq 'Dns01') {
+                    Wait-CPDnsTxtRecord -RecordName $item.RecordName -Value $item.Value -DnsServer $DnsServer
+                }
+                else {
+                    Wait-CPHttpChallenge -DnsName $item.DnsName -Token $item.Token -Value $item.Value
+                }
             }
 
-            foreach ($record in $createdRecords) {
-                $null = Send-ChallengeAck -ChallengeUrl $record.Url -ErrorAction Stop
+            foreach ($item in $created) {
+                $null = Send-ChallengeAck -ChallengeUrl $item.Url -ErrorAction Stop
             }
 
             $pollIntervalSeconds = 2
@@ -159,11 +217,11 @@ function Request-CPAcmeCertificate {
 
                 $invalid = @($authorizations | Where-Object { $_.status -eq 'invalid' })
                 if ($invalid) {
-                    $details = foreach ($item in $invalid) {
-                        $challengeError = @($item.challenges | Where-Object { $_.type -eq 'dns-01' -and $_.error } | Select-Object -First 1)
-                        '{0}: {1}' -f $item.identifier.value, $(if ($challengeError) { $challengeError[0].error.detail } else { 'geen details' })
+                    $details = foreach ($failed in $invalid) {
+                        $challengeError = @($failed.challenges | Where-Object { $_.type -eq $challengeType -and $_.error } | Select-Object -First 1)
+                        '{0}: {1}' -f $failed.identifier.value, $(if ($challengeError) { $challengeError[0].error.detail } else { 'geen details' })
                     }
-                    throw ('De CA keurde de DNS-01-challenge af. {0}' -f ($details -join '; '))
+                    throw ('De CA keurde de {0}-challenge af. {1}' -f $challengeLabel, ($details -join '; '))
                 }
                 if (@($authorizations | Where-Object { $_.status -ne 'valid' }).Count -eq 0) {
                     break
@@ -181,10 +239,15 @@ function Request-CPAcmeCertificate {
         throw $message
     }
     finally {
-        # 6. Altijd opruimen. Remove-CPDnsTxtRecord gooit zelf geen fout, zodat een
+        # 6. Altijd opruimen. De Remove-functies gooien zelf geen fout, zodat een
         # mislukte opruiming de oorspronkelijke fout nooit verbergt.
-        foreach ($record in $createdRecords) {
-            Remove-CPDnsTxtRecord -RecordName $record.RecordName -Value $record.Value @dnsParameters
+        foreach ($item in $created) {
+            if ($Challenge -eq 'Dns01') {
+                Remove-CPDnsTxtRecord -RecordName $item.RecordName -Value $item.Value @placeParameters
+            }
+            else {
+                Remove-CPHttpChallenge -DnsName $item.DnsName -Token $item.Token @placeParameters -Confirm:$false
+            }
         }
     }
 

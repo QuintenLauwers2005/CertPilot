@@ -964,3 +964,22 @@ De uitbreiding van de lab-infrastructuur – met de toevoeging van het beheerscr
   - **`New-PSSession` onderbroken:** daardoor zat in `$s` nog de oude, gesloten sessie, en gaven de volgende opdrachten "Availability is set to None". De blauwe IIS-pagina kwam van de `Default Web Site`, omdat de reset nog niet gebeurd was.
   - **Het secure channel van WEB1 was weer stuk** ("Access is denied"; `Test-ComputerSecureChannel` gaf `False`). Twee pogingen met `-Repair` mislukten omdat ik het wachtwoord invulde bij de vraag naar de accountnaam. Met de juiste naam gaf `-Repair` nog altijd `False`. De klok (8,5 seconden verschil met DC1) en de domeincontroller (`nltest /dsgetdc`) waren in orde. `Reset-ComputerMachinePassword -Server 192.168.56.10` gevolgd door een herstart loste het op. [aanvullen: wat de oorzaak volgens mij was, bijvoorbeeld WEB1 lang op "saved"]
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+**Stap 2: drie functies voor de challenge**
+
+De implementatie van de **HTTP-01 ACME-challenge** (`Add-CPHttpChallenge.ps1`, `Wait-CPHttpChallenge.ps1` en `Remove-CPHttpChallenge.ps1`, ondersteund door 28 nieuwe unit tests in `HttpChallenge.Tests.ps1`) is succesvol doorgevoerd en in de praktijk getest: tijdens de live test op WEB1 werden het tokenbestand (zonder BOM of regeleinde) en de automatische `web.config` correct geplaatst op de HTTP-binding (`*:80`), bevestigde een Docker-container via `busybox wget` dat het challenge-bestand met de juiste headers en inhoud feilloos werd geserveerd, verifieerde `Wait-CPHttpChallenge` succesvol de bereikbaarheid vanaf de pc, en zorgde `Remove-CPHttpChallenge` ervoor dat de mappen na afloop netjes en zonder fouten werden opgeruimd.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Add-CPHttpChallenge` voor kritiek-01 | geen fout |
+| `busybox --dns 192.168.56.10 wget -S` | `HTTP/1.1 200 OK`, `Content-Type: text/plain`, `Content-Length: 26`, inhoud `test-token_123.proefwaarde` |
+| `Resolve-DnsName` op mijn pc | `kritiek-01.certpilot.local` -> 192.168.56.20 |
+| `Wait-CPHttpChallenge` | gevonden na 1 poging |
+| `Remove-CPHttpChallenge`, daarna `Test-Path ...\.well-known` | `False` |
+| Unit-tests | 337 geslaagd, 0 mislukt, codedekking 94,0%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **De site wordt gezocht via de http-binding voor de naam,** niet via een sitenaam. Een ontbrekende binding geeft zo meteen een duidelijke fout.
+  - **Het token moet base64url zijn** (`^[A-Za-z0-9_-]+$`), zodat een token nooit naar een bestand buiten de map kan wijzen.
+  - **De `web.config` krijgt de markering "CertPilot: voor HTTP-01".** Alleen die wordt opgeruimd; een eigen `web.config` of andere bestanden blijven staan.
+  - **De waarde komt nooit in het log,** net zoals de TXT-waarden bij DNS-01.
