@@ -1011,3 +1011,42 @@ Tijdens de live test op WEB1 verliep de keten vlekkeloos: na het resetten van de
   - **De CA kwam in dezelfde seconde als de eigen controle.** Het bestand stond er dus al toen de CA keek; daarom gebeurt de eigen controle eerst.
 - **Wat misliep:** de mocks in de unit tests houden de controle op het token van `Add-CPHttpChallenge`. Een nagebootst token met punten werd geweigerd; ik paste het token in de test aan. Zo bleek ook dat die controle in de hele keten werkt.
 - **Bron:** Mijn eigen testuitvoer, IIS-log van WEB1, RFC 8555 (ACME, deel 8.3 over HTTP-01), Claude Code.
+
+### Extra 5: netwerkdiscovery
+
+- **Datum:** 14 november 2026
+- **Waarom:** de inventaris kijkt alleen naar de servers in `Servers`, via remoting en met een adminaccount. Discovery werkt andersom: CertPilot vraagt het netwerk zelf welke TLS-certificaten er aangeboden worden, zoals een browser, zonder account. Zo komen ook certificaten boven op servers die niet in de configuratie staan.
+
+**Stap 1: certificaten lezen via het netwerk**
+
+De toevoeging van de **netwerk- en TLS-scandynamiek** (`Find-CPTlsEndpoint.ps1`, `ConvertFrom-CPSubnet.ps1`, `Get-CPTlsCertificate.ps1`, `Invoke-CPTlsScan.ps1` en `Get-CPExpiryThreshold.ps1`, ondersteund door 34 nieuwe unit tests en resulterend in 394 geslaagde tests met 94,5% codedekking) is succesvol doorgevoerd en in de praktijk getest.
+
+Tijdens de live test op het labonetwerk verliepen de onderdelen vlekkeloos: het scannen van het subnet (`192.168.56.0/24` op poorten 443 en 3389) toonde correct aan dat rechtstreekse IP-verbindingen op poort 443 zonder SNI geen TLS-handshake opleveren (wat de noodzaak van DNS-namen onderstreept), terwijl gericht zoeken op FQDN's met SNI (`Find-CPTlsEndpoint`) feitelijk dezelfde certificaatstatussen en identieke thumbprints opleverde als de interne remote inventarisatie via `Get-CPCertificateInventory`. Het logboek legde alle scanacties netjes vast, waarmee de module nu ook zelfstandig TLS-eindpunten in het netwerk kan ontdekken en controleren.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Find-CPTlsEndpoint -Subnet 192.168.56.0/24 -Port 443, 3389 -IncludeFailed` | 508 eindpunten; alleen 192.168.56.20:443 open, als `Geen TLS` ("forcibly closed"); de rest `Geen verbinding` |
+| Vier sites op naam, met SNI | vervallen-01 `Vervallen` (-31), waarschuwing-01 `Waarschuwing` (7), ok-01 `OK` (34), kritiek-01 `OK` (46, sinds extra 3 uitgegeven door de lab-CA) |
+| kritiek-01 via het netwerk en via `Get-CPCertificateInventory` | twee keer `06740BA64BC344F1F4CB249F7485B5B02DA872D7`, bij site kritiek-01 |
+| Log van CertPilot | "Netwerkscan gestart: bereik 192.168.56.0/24, poort 443, 3389, 508 eindpunt(en)." en "Netwerkscan klaar: 0 certificaat/certificaten gevonden, 1 open poort(en) zonder TLS, 507 zonder verbinding." |
+| Duur van de scan, eerste versie | 18,61 s (timeout 2000 ms), 12,94 s (timeout 500 ms) |
+| Duur van de scan, na de aanpassing | 4,44 s (timeout 2000 ms), 1,16 s (timeout 500 ms) |
+| Unit-tests na de aanpassing | 397 geslaagd, 0 mislukt, codedekking 94,6%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **Geen remoting en geen account.** Alleen een TCP-verbinding en een TLS-handshake; er wordt niets verstuurd na de handshake.
+  - **Een naam gaat mee als SNI,** zodat een site met een SNI-binding het juiste certificaat toont. Een IP-adres stuurt geen SNI.
+  - **Hoogstens 1024 adressen per scan.** Een tikfout als /8 start zo geen scan van miljoenen adressen; de fout komt voor er iets gescand wordt.
+  - **Dezelfde drempels als de inventaris.** De code die de drempels bepaalt, staat nu in `Get-CPExpiryThreshold` en wordt door `Test-CPCertificateExpiry` en `Find-CPTlsEndpoint` gedeeld.
+  - **De SAN-namen zelf lezen** met `AsnReader`. `DnsNameList` bestaat alleen als de module Microsoft.PowerShell.Security geladen is, en dat is in een parallelle runspace niet zeker.
+  - **Unit-tests met een echte TLS-server op localhost** en een tijdelijk certificaat. Zo wordt ook gecontroleerd dat de naam echt als SNI aankomt.
+- **Vaststellingen:**
+  - **Een scan op IP-adres vindt de sites op WEB1 niet.** IIS sluit de verbinding als er geen naam meekomt, omdat elke site een SNI-binding heeft. Daarom volgt in stap 2 de DNS-zone als bron.
+  - **RDP (poort 3389) is op DC1 en WEB1 niet bereikbaar:** het staat uit, of de firewall houdt het tegen. Dat is van belang voor extra 6.
+- **Wat misliep:**
+  - **De eerste scan duurde 18,6 s, en een timeout van 500 ms hielp nauwelijks (12,9 s).** De meting toonde dat 508 lege items door `ForEach-Object -Parallel` al 9,8 s kostten: het opstarten van een runspace per eindpunt was de rem, niet het netwerk. Nu start `Invoke-CPTlsScan` eerst alle TCP-verbindingen tegelijk in een runspace, en krijgen alleen de open poorten een handshake in een parallelle runspace.
+  - **Mijn eerste meting na de aanpassing gaf dezelfde tijden,** omdat de module in mijn PowerShell-venster niet opnieuw geladen was. Na `Import-Module -Force` waren het 4,44 en 1,16 s.
+  - **Een test met een gesloten poort mislukte eerst:** Windows probeert een geweigerde verbinding op localhost ongeveer 2 s opnieuw, even lang als de standaardtimeout. De test gebruikt nu een ruimere timeout.
+  - **Na de aanpassing mislukte een test,** omdat de test-server maar een verbinding aanvaardde en de scan er nu twee maakt (eerst TCP, dan TLS).
+  - **Mijn logcommando zocht in de verkeerde map:** `LogPath = '..\logs'` geldt tegenover de map `Config`, dus de logs staan in `CertPilot\CertPilot\logs`.
+- **Bron:** Mijn eigen testuitvoer, RFC 5280 (Subject Alternative Name), RFC 5737 (documentatieadressen voor de tests), Claude Code.
