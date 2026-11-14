@@ -2,6 +2,8 @@ BeforeAll {
     . "$PSScriptRoot\..\..\CertPilot\Private\ConvertFrom-CPSubnet.ps1"
     . "$PSScriptRoot\..\..\CertPilot\Private\Get-CPTlsCertificate.ps1"
     . "$PSScriptRoot\..\..\CertPilot\Private\Invoke-CPTlsScan.ps1"
+    . "$PSScriptRoot\..\..\CertPilot\Private\Get-CPDnsZoneHost.ps1"
+    . "$PSScriptRoot\..\..\CertPilot\Private\Write-CPLog.ps1"
 
     # Een certificaat met private sleutel voor een test-server. Via PFX, want SChannel
     # aanvaardt geen sleutel die alleen in het geheugen bestaat.
@@ -135,6 +137,7 @@ Describe 'Get-CPTlsCertificate' {
         $result.NotAfter | Should -Be $certificate.NotAfter
         $result.Protocol | Should -Match '^Tls'
         $result.Problem | Should -BeNullOrEmpty
+        $result.Address | Should -Be '127.0.0.1'
         $sni | Should -Be 'www.test.local'
     }
 
@@ -145,6 +148,22 @@ Describe 'Get-CPTlsCertificate' {
         $result.ServerName | Should -Be '127.0.0.1'
         $result.Thumbprint | Should -Be $certificate.Thumbprint
         $sni | Should -BeNullOrEmpty
+    }
+
+    It 'verbindt met -Address, en houdt de naam voor het resultaat en voor SNI' {
+        $server = Start-TestServer -Certificate $certificate
+        $result = Get-CPTlsCertificate -ComputerName 'www.test.local' -Address '127.0.0.1' -Port $server.Port
+        $sni = Stop-TestServer $server
+        $result.ComputerName | Should -Be 'www.test.local'
+        $result.Address | Should -Be '127.0.0.1'
+        $result.Thumbprint | Should -Be $certificate.Thumbprint
+        $sni | Should -Be 'www.test.local'
+    }
+
+    It 'geeft -Address terug, ook zonder verbinding' {
+        $result = Get-CPTlsCertificate -ComputerName 'onbekend.test.local' -Address '127.0.0.1' -Port (Get-ClosedPort) -TimeoutMilliseconds 5000
+        $result.Connected | Should -BeFalse
+        $result.Address | Should -Be '127.0.0.1'
     }
 
     It 'neemt de CN als er geen Subject Alternative Name is' {
@@ -160,6 +179,7 @@ Describe 'Get-CPTlsCertificate' {
         $result = Get-CPTlsCertificate -ComputerName '127.0.0.1' -Port (Get-ClosedPort) -TimeoutMilliseconds 5000
         $result.Connected | Should -BeFalse
         $result.Thumbprint | Should -BeNullOrEmpty
+        $result.Address | Should -BeNullOrEmpty
         $result.Problem | Should -BeLike 'Geen verbinding: *'
     }
 
@@ -201,15 +221,20 @@ Describe 'Invoke-CPTlsScan' {
         $server = Start-TestServer -Certificate $certificate -Connections 2
         $closed = Get-ClosedPort
         $targets = @(
-            [PSCustomObject]@{ ComputerName = '127.0.0.1'; Port = $server.Port; ServerName = 'test.local' }
-            [PSCustomObject]@{ ComputerName = '127.0.0.1'; Port = $closed }
+            [PSCustomObject]@{ ComputerName = 'test.local'; Address = '127.0.0.1'; Port = $server.Port }
+            [PSCustomObject]@{ ComputerName = 'dicht.test.local'; Address = '127.0.0.1'; Port = $closed }
         )
         $results = @(Invoke-CPTlsScan -Target $targets -TimeoutMilliseconds 5000)
         $sni = Stop-TestServer $server
 
         $results.Count | Should -Be 2
-        ($results | Where-Object Port -eq $server.Port).Thumbprint | Should -Be $certificate.Thumbprint
-        ($results | Where-Object Port -eq $closed).Problem | Should -BeLike 'Geen verbinding: *'
+        $open = $results | Where-Object Port -eq $server.Port
+        $open.Thumbprint | Should -Be $certificate.Thumbprint
+        $open.ComputerName | Should -Be 'test.local'
+        $open.Address | Should -Be '127.0.0.1'
+        $dicht = $results | Where-Object Port -eq $closed
+        $dicht.Problem | Should -BeLike 'Geen verbinding: *'
+        $dicht.Address | Should -Be '127.0.0.1'
         $sni | Should -Be 'test.local'
     }
 
@@ -246,6 +271,66 @@ Describe 'Invoke-CPTlsScan' {
     }
 }
 
+Describe 'Get-CPDnsZoneHost' {
+    BeforeAll {
+        # Bestaat alleen op een DNS-server; hier een lege versie om te kunnen mocken.
+        function Get-DnsServerResourceRecord { param($ZoneName, $RRType) }
+    }
+
+    BeforeEach {
+        Mock Write-CPLog { }
+        Mock Invoke-Command { & $ScriptBlock @ArgumentList }
+        Mock Get-DnsServerResourceRecord {
+            $records = @(
+                @('@', '192.168.56.10'), @('web1', '192.168.56.20'), @('*', '192.168.56.30'), @('*.app', '192.168.56.30')
+                @('kritiek-01', '192.168.56.20'), @('web1', '192.168.56.20'), @('web1', '10.0.2.15'), @('DomainDnsZones', '192.168.56.10')
+            )
+            foreach ($record in $records) {
+                [PSCustomObject]@{
+                    HostName   = $record[0]
+                    RecordData = [PSCustomObject]@{ IPv4Address = [System.Net.IPAddress]::Parse($record[1]) }
+                }
+            }
+        }
+    }
+
+    It 'geeft elk record een keer, met naam en adres, gesorteerd en zonder wildcards' {
+        $result = @(Get-CPDnsZoneHost -ZoneName 'certpilot.local' -DnsServer '192.168.56.10')
+        ($result | ForEach-Object { '{0}={1}' -f $_.Name, $_.Address }) | Should -Be @(
+            'certpilot.local=192.168.56.10'
+            'DomainDnsZones.certpilot.local=192.168.56.10'
+            'kritiek-01.certpilot.local=192.168.56.20'
+            'web1.certpilot.local=10.0.2.15'
+            'web1.certpilot.local=192.168.56.20'
+        )
+        Should -Invoke Get-DnsServerResourceRecord -Times 1 -Exactly -ParameterFilter { $ZoneName -eq 'certpilot.local' -and $RRType -eq 'A' }
+    }
+
+    It 'leest de zone op de DNS-server, met het account' {
+        $credential = New-Object System.Management.Automation.PSCredential ('CERTPILOT\Administrator', (ConvertTo-SecureString 'x' -AsPlainText -Force))
+        $null = Get-CPDnsZoneHost -ZoneName 'certpilot.local' -DnsServer '192.168.56.10' -Credential $credential
+        Should -Invoke Invoke-Command -Times 1 -Exactly -ParameterFilter {
+            $ComputerName -eq '192.168.56.10' -and $Credential.UserName -eq 'CERTPILOT\Administrator' -and $ScriptBlock.ToString() -match 'CertPilot:zonehosts'
+        }
+    }
+
+    It 'neemt een punt achter de zone niet over in de namen' {
+        (Get-CPDnsZoneHost -ZoneName 'certpilot.local.' -DnsServer 'dc1').Name | Should -Contain 'web1.certpilot.local'
+    }
+
+    It 'logt hoeveel namen er gevonden werden' {
+        $null = Get-CPDnsZoneHost -ZoneName 'certpilot.local' -DnsServer 'dc1'
+        Should -Invoke Write-CPLog -Times 1 -Exactly -ParameterFilter { $Message -eq 'Zone certpilot.local gelezen op dc1: 4 naam/namen, 5 A-record(s).' }
+    }
+
+    It 'geeft een duidelijke fout als de zone niet gelezen kan worden, en logt ze' {
+        Mock Invoke-Command { throw 'Access is denied' }
+        { Get-CPDnsZoneHost -ZoneName 'certpilot.local' -DnsServer 'dc1' } |
+            Should -Throw -ExpectedMessage 'De zone certpilot.local kon niet gelezen worden op dc1: Access is denied'
+        Should -Invoke Write-CPLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Error' }
+    }
+}
+
 Describe 'Find-CPTlsEndpoint' {
     BeforeAll {
         Import-Module "$PSScriptRoot\..\..\CertPilot\CertPilot.psd1" -Force
@@ -266,10 +351,13 @@ Describe 'Find-CPTlsEndpoint' {
         Mock Invoke-CPTlsScan -ModuleName CertPilot {
             foreach ($item in $Target) {
                 $hasCertificate = ($item.ComputerName -eq '192.168.56.20' -or $item.ComputerName -like '*.local') -and $item.Port -eq 443
+                $isAddress = $item.ComputerName -match '^\d+(\.\d+){3}$'
+                $connected = $hasCertificate -or $item.Port -eq 3389
                 [PSCustomObject]@{
                     ComputerName = $item.ComputerName
+                    Address      = if ($item.Address) { $item.Address } elseif (-not $connected) { $null } elseif ($isAddress) { $item.ComputerName } else { '192.168.56.20' }
                     Port         = $item.Port
-                    Connected    = $hasCertificate -or $item.Port -eq 3389
+                    Connected    = $connected
                     Subject      = if ($hasCertificate) { 'CN={0}' -f $item.ComputerName }
                     Issuer       = if ($hasCertificate) { 'CN=Lab CA' }
                     DnsNames     = if ($hasCertificate) { [string[]]@($item.ComputerName) } else { [string[]]@() }
@@ -364,8 +452,126 @@ Describe 'Find-CPTlsEndpoint' {
         Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 0
     }
 
-    It 'vraagt -ComputerName of -Subnet' {
-        { Find-CPTlsEndpoint } | Should -Throw -ExpectedMessage 'Geef -ComputerName of -Subnet op.'
+    It 'vraagt -ComputerName, -Subnet of -ZoneName' {
+        { Find-CPTlsEndpoint } | Should -Throw -ExpectedMessage 'Geef -ComputerName, -Subnet of -ZoneName op.'
+    }
+
+    Context 'DNS-zone als bron' {
+        BeforeEach {
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot {
+                [PSCustomObject]@{ Name = 'kritiek-01.certpilot.local'; Address = '192.168.56.20' }
+                [PSCustomObject]@{ Name = 'ok-01.certpilot.local'; Address = '192.168.56.20' }
+            }
+        }
+
+        It 'scant elke naam uit de zone, met de naam als SNI en het adres uit de zone' {
+            $result = @(Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer '192.168.56.10')
+            $result.ComputerName | Should -Be @('kritiek-01.certpilot.local', 'ok-01.certpilot.local')
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                ($Target | ForEach-Object { '{0}@{1}' -f $_.ComputerName, $_.Address }) -join ',' -eq 'kritiek-01.certpilot.local@192.168.56.20,ok-01.certpilot.local@192.168.56.20'
+            }
+            # Niet $result.Address: op een array is Address een ingebouwde methode.
+            ($result | ForEach-Object Address) | Should -Be @('192.168.56.20', '192.168.56.20')
+            Should -Invoke Get-CPDnsZoneHost -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $ZoneName -eq 'certpilot.local' -and $DnsServer -eq '192.168.56.10' -and -not $PesterBoundParameters.ContainsKey('Credential')
+            }
+        }
+
+        It 'geeft het account door aan de DNS-server' {
+            $credential = New-Object System.Management.Automation.PSCredential ('CERTPILOT\Administrator', (ConvertTo-SecureString 'x' -AsPlainText -Force))
+            $null = Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer '192.168.56.10' -Credential $credential
+            Should -Invoke Get-CPDnsZoneHost -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\Administrator' }
+        }
+
+        It 'combineert de zone met namen en een bereik, en logt de bronnen' {
+            $null = Find-CPTlsEndpoint -ComputerName 'extra.local', 'ok-01.certpilot.local' -ZoneName 'certpilot.local' -DnsServer 'dc1' -Subnet '192.168.56.20/32'
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                ($Target.ComputerName -join ',') -eq 'extra.local,kritiek-01.certpilot.local,ok-01.certpilot.local,192.168.56.20'
+            }
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $Message -eq 'Netwerkscan gestart: 2 naam/namen en zone certpilot.local (2 namen) en bereik 192.168.56.20/32, poort 443, 4 eindpunt(en).'
+            }
+        }
+
+        It 'waarschuwt bij een lege zone, en scant niets' {
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot { }
+            $result = Find-CPTlsEndpoint -ZoneName 'leeg.local' -DnsServer 'dc1' -WarningVariable warnings -WarningAction SilentlyContinue
+            $result | Should -BeNullOrEmpty
+            $warnings | Should -Be 'De zone leeg.local op dc1 heeft geen A-records.'
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 0
+        }
+
+        It 'vraagt -ZoneName en -DnsServer samen, voor er iets gebeurt' {
+            { Find-CPTlsEndpoint -ZoneName 'certpilot.local' } | Should -Throw -ExpectedMessage 'Geef -ZoneName en -DnsServer samen op.'
+            { Find-CPTlsEndpoint -ComputerName 'web.local' -DnsServer 'dc1' } | Should -Throw -ExpectedMessage 'Geef -ZoneName en -DnsServer samen op.'
+            Should -Invoke Get-CPDnsZoneHost -ModuleName CertPilot -Times 0
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 0
+        }
+
+        It 'scant een naam met twee A-records op beide adressen' {
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot {
+                [PSCustomObject]@{ Name = 'web1.certpilot.local'; Address = '10.0.2.15' }
+                [PSCustomObject]@{ Name = 'web1.certpilot.local'; Address = '192.168.56.20' }
+            }
+            $result = @(Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' -Port 3389 -IncludeFailed)
+            ($result | ForEach-Object Address) | Should -Be @('10.0.2.15', '192.168.56.20')
+        }
+
+        It 'geeft het adres uit de zone ook als er geen verbinding was' {
+            $result = Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' -Port 8443 -IncludeFailed |
+                Where-Object ComputerName -eq 'ok-01.certpilot.local'
+            $result.Status | Should -Be 'Geen verbinding'
+            $result.Address | Should -Be '192.168.56.20'
+        }
+
+        It 'laat een fout bij het lezen van de zone door' {
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot { throw 'De zone certpilot.local kon niet gelezen worden op dc1: Access is denied' }
+            { Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' } | Should -Throw -ExpectedMessage '*Access is denied'
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 0
+        }
+    }
+
+    Context 'InConfiguration' {
+        BeforeEach {
+            Mock Import-CPConfiguration -ModuleName CertPilot {
+                [PSCustomObject]@{ Path = $Path; Servers = @('192.168.56.20', 'oud.local'); CriticalDays = 7; WarningDays = 16 }
+            }
+        }
+
+        It 'vergelijkt op IP-adres: een site op een server uit Servers telt mee' {
+            $result = Find-CPTlsEndpoint -ComputerName 'kritiek-01.certpilot.local' -ConfigurationPath 'TestDrive:\x.psd1'
+            $result.InConfiguration | Should -BeTrue
+        }
+
+        It 'vergelijkt op naam, ook zonder verbinding' {
+            $result = Find-CPTlsEndpoint -ComputerName 'OUD.local' -Port 8443 -IncludeFailed -ConfigurationPath 'TestDrive:\x.psd1'
+            $result.Address | Should -BeNullOrEmpty
+            $result.InConfiguration | Should -BeTrue
+        }
+
+        It 'vergelijkt met het adres uit de zone, ook zonder verbinding' {
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot { [PSCustomObject]@{ Name = 'WEB1.certpilot.local'; Address = '192.168.56.20' } }
+            $result = Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' -Port 8443 -IncludeFailed -ConfigurationPath 'TestDrive:\x.psd1'
+            $result.Status | Should -Be 'Geen verbinding'
+            $result.InConfiguration | Should -BeTrue
+        }
+
+        It 'geeft False voor een server die niet in Servers staat' {
+            $result = @(Find-CPTlsEndpoint -ComputerName '192.168.56.30' -Port 3389 -IncludeFailed -ConfigurationPath 'TestDrive:\x.psd1')
+            $result[0].InConfiguration | Should -BeFalse
+        }
+
+        It 'neemt de standaardconfiguratie als die bestaat' {
+            Mock Test-Path -ModuleName CertPilot -ParameterFilter { $LiteralPath -like '*Config\CertPilot.psd1' } { $true }
+            (Find-CPTlsEndpoint -ComputerName '192.168.56.20').InConfiguration | Should -BeTrue
+            Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Path -like '*Config\CertPilot.psd1' }
+        }
+
+        It 'laat InConfiguration leeg zonder configuratie' {
+            $result = Find-CPTlsEndpoint -ComputerName '192.168.56.20'
+            $result.InConfiguration | Should -BeNullOrEmpty
+            Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 0
+        }
     }
 
     It 'waarschuwt bij een lege pipeline, en scant niets' {

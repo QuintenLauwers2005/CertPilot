@@ -7,7 +7,9 @@ function Get-CPTlsCertificate {
         geen remoting en geen account voor nodig. Het certificaat hoeft niet vertrouwd
         te zijn: er wordt alleen gelezen, en er wordt niets verstuurd na de handshake.
 
-        Geeft altijd een object terug. Connected zegt of de TCP-verbinding lukte;
+        Geeft altijd een object terug. Connected zegt of de TCP-verbinding lukte, en
+        Address naar welk IP-adres ze ging (bij een naam zonder -Address: het adres
+        dat de pc in DNS vond);
         Thumbprint is leeg als er geen certificaat gelezen kon worden, en Problem zegt
         dan waarom.
 
@@ -15,6 +17,10 @@ function Get-CPTlsCertificate {
         daarom geen andere functies van CertPilot gebruiken.
     .PARAMETER ComputerName
         Een naam of een IP-adres.
+    .PARAMETER Address
+        Verbind met dit IP-adres, in plaats van ComputerName op te zoeken op de pc.
+        ComputerName blijft dan de naam in het resultaat en de standaard voor SNI.
+        Zo telt het adres uit een DNS-zone, ook als de pc die naam niet kent.
     .PARAMETER Port
         De TCP-poort. Standaard 443.
     .PARAMETER ServerName
@@ -29,6 +35,8 @@ function Get-CPTlsCertificate {
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]$ComputerName,
+
+        [string]$Address,
 
         [ValidateRange(1, 65535)]
         [int]$Port = 443,
@@ -47,6 +55,7 @@ function Get-CPTlsCertificate {
         ComputerName = $ComputerName
         Port         = $Port
         ServerName   = $ServerName
+        Address      = if ($Address) { $Address } else { $null }
         Connected    = $false
         Subject      = $null
         Issuer       = $null
@@ -65,7 +74,8 @@ function Get-CPTlsCertificate {
         $client = [System.Net.Sockets.TcpClient]::new()
         $connected = $false
         try {
-            $connected = $client.ConnectAsync($ComputerName, $Port).Wait($TimeoutMilliseconds)
+            $connectTo = if ($Address) { $Address } else { $ComputerName }
+            $connected = $client.ConnectAsync($connectTo, $Port).Wait($TimeoutMilliseconds)
             if (-not $connected) {
                 $result.Problem = 'Geen antwoord binnen {0} ms' -f $TimeoutMilliseconds
             }
@@ -77,6 +87,11 @@ function Get-CPTlsCertificate {
         $authenticated = $false
         if ($connected) {
             $result.Connected = $true
+            $remote = $client.Client.RemoteEndPoint.Address
+            if ($remote.IsIPv4MappedToIPv6) {
+                $remote = $remote.MapToIPv4()
+            }
+            $result.Address = $remote.ToString()
             $stream = $client.GetStream()
             $stream.ReadTimeout = $TimeoutMilliseconds
             $stream.WriteTimeout = $TimeoutMilliseconds

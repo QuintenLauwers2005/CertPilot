@@ -17,7 +17,8 @@ function Invoke-CPTlsScan {
         Elk eindpunt geeft een object met dezelfde eigenschappen als Get-CPTlsCertificate.
         De volgorde is die waarin ze klaar zijn, niet die van de invoer.
     .PARAMETER Target
-        Objecten met ComputerName, Port en eventueel ServerName.
+        Objecten met ComputerName, Port en eventueel ServerName en Address (een vast
+        IP-adres om mee te verbinden, zie Get-CPTlsCertificate).
     .PARAMETER TimeoutMilliseconds
         Hoelang er gewacht wordt op de verbindingen, en daarna op elke handshake.
     .PARAMETER ThrottleLimit
@@ -47,7 +48,8 @@ function Invoke-CPTlsScan {
         $group = @($Target[$start..([math]::Min($start + $ThrottleLimit, $Target.Count) - 1)])
         $attempts = foreach ($item in $group) {
             $client = [System.Net.Sockets.TcpClient]::new()
-            [PSCustomObject]@{ Target = $item; Client = $client; Task = $client.ConnectAsync($item.ComputerName, [int]$item.Port) }
+            $connectTo = if ($item.Address) { $item.Address } else { $item.ComputerName }
+            [PSCustomObject]@{ Target = $item; Client = $client; Task = $client.ConnectAsync($connectTo, [int]$item.Port) }
         }
         try {
             # Alle pogingen lopen al; samen wachten ze hoogstens een keer de timeout.
@@ -69,6 +71,7 @@ function Invoke-CPTlsScan {
                         ComputerName = $attempt.Target.ComputerName
                         Port         = [int]$attempt.Target.Port
                         ServerName   = if ($attempt.Target.ServerName) { $attempt.Target.ServerName } else { $attempt.Target.ComputerName }
+                        Address      = if ($attempt.Target.Address) { $attempt.Target.Address } else { $null }
                         Connected    = $false
                         Subject      = $null
                         Issuer       = $null
@@ -108,6 +111,9 @@ function Invoke-CPTlsScan {
         }
         if ($_.ServerName) {
             $parameters.ServerName = $_.ServerName
+        }
+        if ($_.Address) {
+            $parameters.Address = $_.Address
         }
         Get-CPTlsCertificate @parameters
     }

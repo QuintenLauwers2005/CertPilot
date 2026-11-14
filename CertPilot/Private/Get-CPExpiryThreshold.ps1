@@ -5,37 +5,35 @@ function Get-CPExpiryThreshold {
     .DESCRIPTION
         De drempels komen, in deze volgorde:
           1. uit -CriticalDays en -WarningDays van de aanroeper;
-          2. uit het configuratiebestand van -ConfigurationPath;
-          3. uit Config\CertPilot.psd1 in de module, als dat bestand bestaat;
-          4. anders de standaard van Get-CPExpiryStatus (7 en 30 dagen).
+          2. uit de configuratie (zie Get-CPOptionalConfiguration);
+          3. anders de standaard van Get-CPExpiryStatus (7 en 30 dagen).
         Geeft een hashtable terug om te splatten op Get-CPExpiryStatus. Een omgekeerde
         combinatie geeft meteen een fout.
     .PARAMETER BoundParameters
         $PSBoundParameters van de aanroeper.
+    .PARAMETER Configuration
+        Een configuratie die de aanroeper al geladen heeft, of $null als er geen is.
+        Zonder deze parameter wordt ze hier geladen.
     #>
     [CmdletBinding()]
     [OutputType([hashtable])]
     param(
         [Parameter(Mandatory)]
-        [System.Collections.IDictionary]$BoundParameters
+        [System.Collections.IDictionary]$BoundParameters,
+
+        [AllowNull()]
+        [object]$Configuration
     )
 
-    $thresholds = @{}
+    if (-not $PSBoundParameters.ContainsKey('Configuration')) {
+        $Configuration = Get-CPOptionalConfiguration -BoundParameters $BoundParameters
+    }
 
-    $configuration = $null
-    if ($BoundParameters.ContainsKey('ConfigurationPath')) {
-        $configuration = Import-CPConfiguration -Path $BoundParameters['ConfigurationPath']
-    }
-    else {
-        $defaultPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'Config\CertPilot.psd1'
-        if (Test-Path -LiteralPath $defaultPath -PathType Leaf) {
-            $configuration = Import-CPConfiguration -Path $defaultPath
-        }
-    }
-    if ($configuration) {
-        Write-Verbose ('Drempels uit {0}' -f $configuration.Path)
-        $thresholds.CriticalDays = $configuration.CriticalDays
-        $thresholds.WarningDays = $configuration.WarningDays
+    $thresholds = @{}
+    if ($Configuration) {
+        Write-Verbose ('Drempels uit {0}' -f $Configuration.Path)
+        $thresholds.CriticalDays = $Configuration.CriticalDays
+        $thresholds.WarningDays = $Configuration.WarningDays
     }
 
     foreach ($name in 'CriticalDays', 'WarningDays') {
