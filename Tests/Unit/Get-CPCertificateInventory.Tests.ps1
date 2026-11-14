@@ -27,7 +27,7 @@ Describe 'Get-CPCertificateInventory' {
 
     It 'wordt geexporteerd, samen met de andere publieke functies en niets meer' {
         @((Get-Module CertPilot).ExportedFunctions.Keys | Sort-Object) |
-            Should -Be @('Export-CPReport', 'Get-CPCertificateInventory', 'Install-CPCertificate', 'Invoke-CPAutoRenewal', 'Invoke-CPCertificateRenewal', 'Register-CPScheduledTask', 'Start-CPInteractive', 'Test-CPCertificateExpiry', 'Unregister-CPScheduledTask')
+            Should -Be @('Export-CPReport', 'Find-CPTlsEndpoint', 'Get-CPCertificateInventory', 'Install-CPCertificate', 'Invoke-CPAutoRenewal', 'Invoke-CPCertificateRenewal', 'Register-CPScheduledTask', 'Start-CPInteractive', 'Test-CPCertificateExpiry', 'Unregister-CPScheduledTask')
     }
 
     It 'heeft comment-based help met voorbeelden' {

@@ -73,33 +73,9 @@ function Test-CPCertificateExpiry {
     )
 
     begin {
-        $thresholds = @{}
-
-        $configuration = $null
-        if ($PSBoundParameters.ContainsKey('ConfigurationPath')) {
-            $configuration = Import-CPConfiguration -Path $ConfigurationPath
-        }
-        else {
-            $defaultPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'Config\CertPilot.psd1'
-            if (Test-Path -LiteralPath $defaultPath -PathType Leaf) {
-                $configuration = Import-CPConfiguration -Path $defaultPath
-            }
-        }
-        if ($configuration) {
-            Write-Verbose ('Drempels uit {0}' -f $configuration.Path)
-            $thresholds.CriticalDays = $configuration.CriticalDays
-            $thresholds.WarningDays = $configuration.WarningDays
-        }
-
-        foreach ($name in 'CriticalDays', 'WarningDays') {
-            if ($PSBoundParameters.ContainsKey($name)) {
-                $thresholds[$name] = $PSBoundParameters[$name]
-            }
-        }
-
-        # Een keer op voorhand controleren, zodat omgekeerde drempels meteen een
-        # duidelijke fout geven, ook als er geen enkel object binnenkomt.
-        $null = Get-CPExpiryStatus -DaysRemaining 0 @thresholds
+        # Uit de parameters, de configuratie of de standaard; omgekeerde drempels
+        # geven hier meteen een fout, ook als er geen enkel object binnenkomt.
+        $thresholds = Get-CPExpiryThreshold -BoundParameters $PSBoundParameters
     }
 
     process {
