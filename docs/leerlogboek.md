@@ -1050,3 +1050,34 @@ Tijdens de live test op het labonetwerk verliepen de onderdelen vlekkeloos: het 
   - **Na de aanpassing mislukte een test,** omdat de test-server maar een verbinding aanvaardde en de scan er nu twee maakt (eerst TCP, dan TLS).
   - **Mijn logcommando zocht in de verkeerde map:** `LogPath = '..\logs'` geldt tegenover de map `Config`, dus de logs staan in `CertPilot\CertPilot\logs`.
 - **Bron:** Mijn eigen testuitvoer, RFC 5280 (Subject Alternative Name), RFC 5737 (documentatieadressen voor de tests), Claude Code.
+
+**Stap 2: de DNS-zone als bron, en vergelijken met de configuratie**
+
+De integratie van DNS-zones als bron voor de netwerkscanner – via de nieuwe parameters `-ZoneName`, `-DnsServer` en `-Credential` op `Find-CPTlsEndpoint.ps1`, ondersteund door `Get-CPDnsZoneHost.ps1`, `Get-CPOptionalConfiguration.ps1` en 16 nieuwe unit tests (wat het totaal op 413 geslaagde tests brengt bij een codedekking van 94,8%) – is succesvol doorgevoerd en in de praktijk getest: tijdens de live labotest haalde de functie automatisch alle A-records op van DC1 (`192.168.56.10`), waarna de scan feilloos alle 15 testsites (met correct IP-adres en `InConfiguration = True`) herkende, de verwachte statusverdeling opleverde, en het inlezen en scannen netjes vastlegde in het logboek.
+
+| Controle | Eerste versie | Na de aanpassing |
+|----------|---------------|------------------|
+| `Find-CPTlsEndpoint -ZoneName certpilot.local -DnsServer 192.168.56.10 -Credential $cred -IncludeFailed` | 12,06 s | 6,72 s |
+| De 15 sites | `Address` 192.168.56.20, `InConfiguration` True; 13 `OK`, 2 `Waarschuwing` | ongewijzigd |
+| `WEB1.certpilot.local` | geen adres, `Geen antwoord binnen 2000 ms`, `InConfiguration` False | 192.168.56.20, `Geen TLS` (geen site voor die naam), `InConfiguration` True |
+| `certpilot.local`, `dc1`, `DomainDnsZones`, `ForestDnsZones` | geen adres, `Geen antwoord binnen 2000 ms` | 192.168.56.10, `Geen antwoord binnen 2000 ms` |
+| Alleen het lezen van de zone | | 2,29 s |
+| Log van CertPilot | "zone certpilot.local (20 namen)", "15 certificaat/certificaten gevonden, 0 open poort(en) zonder TLS, 5 zonder verbinding" | "20 naam/namen, 20 A-record(s)", "15 ... gevonden, 1 open poort(en) zonder TLS, 4 zonder verbinding" |
+| Unit-tests na de aanpassing | | 418 geslaagd, 0 mislukt, codedekking 94,8%, met Pester 5.7.1 en 6.2.0 |
+
+- **Designkeuzes:**
+  - **Alleen het lezen van de zone heeft een account nodig,** via remoting naar de DNS-server, zoals de functies voor DNS-01. De scan zelf blijft zonder account.
+  - **Het adres komt uit de zone, de naam gaat mee als SNI.** Zo hangt de scan niet af van hoe de beheer-pc namen opzoekt.
+  - **Een naam met twee A-records wordt op beide adressen gescand.**
+  - **`InConfiguration` vergelijkt op naam en op IP-adres.** Een site telt dus mee als ze op een server uit `Servers` draait. Zonder configuratie blijft het veld leeg.
+  - **Gevonden servers worden niet automatisch aan `Servers` toegevoegd.** Dat blijft een keuze van de beheerder.
+  - **De configuratie wordt een keer geladen** (`Get-CPOptionalConfiguration`) en gedeeld met de drempels.
+- **Vaststellingen:**
+  - **Een scan van de zone vindt alle 15 sites,** wat met een IP-bereik niet lukte (stap 1).
+  - **DC1 laat een verbinding op poort 443 stilletjes vallen** in plaats van ze te weigeren: de Windows Firewall. Een client wacht dan tot de timeout.
+  - **Van de 6,72 s gaat ongeveer 2,3 s naar het lezen van de zone via remoting** en 2 s naar de timeout op DC1.
+- **Wat misliep:**
+  - **In de eerste versie kreeg `WEB1.certpilot.local` `InConfiguration` False,** terwijl het de server uit `Servers` is. Mijn pc kent de sitenamen alleen via het hosts-bestand; `WEB1`, `dc1` en `certpilot.local` staan daar niet in. De pc vroeg ze aan de DNS-servers van mijn wifi, en dat duurde langer dan de timeout. Nu verbindt CertPilot met het adres uit de zone.
+  - **`$result.Address` op een lijst gaf niet de adressen maar de ingebouwde methode `Array.Address`.** De test haalt ze nu per element op, en de help vermeldt het.
+  - **Ik verwachtte "actively refused" op DC1,** maar de firewall laat de verbinding vallen.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
