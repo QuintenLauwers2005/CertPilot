@@ -24,17 +24,52 @@ BeforeAll {
 
     # Een server op localhost voor Connections verbindingen. Mode Tls doet een handshake
     # en geeft de ontvangen SNI-naam terug; Silent aanvaardt en zwijgt; Close sluit meteen.
+    # De modes Rdp* lezen eerst de RDP-aanvraag van 19 bytes en geven die terug als hex:
+    # Rdp antwoordt met RDP_NEG_RSP (CredSSP gekozen) en doet dan de handshake,
+    # RdpFailure antwoordt met RDP_NEG_FAILURE, RdpLegacy met een antwoord zonder
+    # onderhandeling (de oude RDP-beveiliging).
     # Een verbinding zonder handshake (zoals de TCP-controle van Invoke-CPTlsScan) telt mee.
     function Start-TestServer {
-        param([ValidateSet('Tls', 'Silent', 'Close')][string]$Mode = 'Tls', $Certificate, [int]$Connections = 1)
-        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        param([ValidateSet('Tls', 'Silent', 'Close', 'Rdp', 'RdpFailure', 'RdpLegacy')][string]$Mode = 'Tls', $Certificate, [int]$Connections = 1, [int]$Port = 0)
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
         $listener.Start()
         $shell = [powershell]::Create().AddScript({
                 param($listener, $certificate, $mode, $connections)
                 for ($i = 0; $i -lt $connections; $i++) {
                     $client = $listener.AcceptTcpClient()
                     try {
-                        if ($mode -eq 'Tls') {
+                        if ($mode -like 'Rdp*') {
+                            $stream = $client.GetStream()
+                            $stream.ReadTimeout = 3000
+                            $request = [byte[]]::new(19)
+                            $received = 0
+                            while ($received -lt 19) {
+                                $count = $stream.Read($request, $received, 19 - $received)
+                                if ($count -eq 0) { break }
+                                $received += $count
+                            }
+                            if ($received -lt 19) { continue }
+                            [System.BitConverter]::ToString($request)
+                            [byte[]]$response = switch ($mode) {
+                                'Rdp' { 0x03, 0x00, 0x00, 0x13, 0x0E, 0xD0, 0x00, 0x00, 0x12, 0x34, 0x00, 0x02, 0x00, 0x08, 0x00, 0x02, 0x00, 0x00, 0x00 }
+                                'RdpFailure' { 0x03, 0x00, 0x00, 0x13, 0x0E, 0xD0, 0x00, 0x00, 0x12, 0x34, 0x00, 0x03, 0x00, 0x08, 0x00, 0x02, 0x00, 0x00, 0x00 }
+                                'RdpLegacy' { 0x03, 0x00, 0x00, 0x0B, 0x06, 0xD0, 0x00, 0x00, 0x12, 0x34, 0x00 }
+                            }
+                            $stream.Write($response, 0, $response.Length)
+                            if ($mode -eq 'Rdp') {
+                                $ssl = [System.Net.Security.SslStream]::new($stream, $false)
+                                try {
+                                    $ssl.AuthenticateAsServer($certificate)
+                                    $ssl.TargetHostName
+                                    Start-Sleep -Milliseconds 100
+                                }
+                                finally { $ssl.Dispose() }
+                            }
+                            else {
+                                Start-Sleep -Milliseconds 200
+                            }
+                        }
+                        elseif ($mode -eq 'Tls') {
                             $ssl = [System.Net.Security.SslStream]::new($client.GetStream(), $false)
                             try {
                                 $ssl.AuthenticateAsServer($certificate)
@@ -203,6 +238,51 @@ Describe 'Get-CPTlsCertificate' {
         $result.Problem | Should -BeLike 'Geen TLS: *'
     }
 
+    Context 'Remote Desktop (-Rdp)' {
+        It 'stuurt eerst de RDP-aanvraag, en leest daarna het certificaat via TLS' {
+            $server = Start-TestServer -Mode Rdp -Certificate $certificate
+            $result = Get-CPTlsCertificate -ComputerName 'test.local' -Address '127.0.0.1' -Port $server.Port -Rdp
+            $output = @(Stop-TestServer $server)
+
+            # TPKT, X.224 Connection Request, RDP_NEG_REQ met TLS en CredSSP (3).
+            $output[0] | Should -Be '03-00-00-13-0E-E0-00-00-00-00-00-01-00-08-00-03-00-00-00'
+            $output[1] | Should -Be 'test.local'
+            $result.Thumbprint | Should -Be $certificate.Thumbprint
+            $result.Problem | Should -BeNullOrEmpty
+        }
+
+        It 'meldt een server die TLS en NLA weigert als Geen TLS, met de code' {
+            $server = Start-TestServer -Mode RdpFailure
+            $result = Get-CPTlsCertificate -ComputerName '127.0.0.1' -Port $server.Port -Rdp
+            $null = Stop-TestServer $server
+            $result.Connected | Should -BeTrue
+            $result.Thumbprint | Should -BeNullOrEmpty
+            $result.Problem | Should -Be 'Geen TLS: RDP: de server weigert TLS en NLA (code 2)'
+        }
+
+        It 'meldt de oude RDP-beveiliging, zonder TLS' {
+            $server = Start-TestServer -Mode RdpLegacy
+            $result = Get-CPTlsCertificate -ComputerName '127.0.0.1' -Port $server.Port -Rdp
+            $null = Stop-TestServer $server
+            $result.Problem | Should -Be 'Geen TLS: RDP: de server gebruikt de oude RDP-beveiliging, zonder TLS'
+        }
+
+        It 'meldt een server die de verbinding sluit' {
+            $server = Start-TestServer -Mode Close
+            $result = Get-CPTlsCertificate -ComputerName '127.0.0.1' -Port $server.Port -Rdp
+            $null = Stop-TestServer $server
+            $result.Problem | Should -BeLike 'Geen TLS: RDP: *'
+        }
+
+        It 'meldt een gewone TLS-server: die antwoordt niet op de RDP-aanvraag' {
+            $server = Start-TestServer -Certificate $certificate
+            $result = Get-CPTlsCertificate -ComputerName '127.0.0.1' -Port $server.Port -Rdp -TimeoutMilliseconds 500
+            $null = Stop-TestServer $server
+            $result.Thumbprint | Should -BeNullOrEmpty
+            $result.Problem | Should -BeLike 'Geen TLS: RDP: *'
+        }
+    }
+
     It 'wacht niet langer dan de timeout op een adres dat niet antwoordt' {
         # 192.0.2.1 is een documentatieadres (RFC 5737): het hoort nooit te antwoorden.
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -240,6 +320,21 @@ Describe 'Invoke-CPTlsScan' {
 
     It 'geeft niets terug zonder eindpunten' {
         @(Invoke-CPTlsScan -Target @()).Count | Should -Be 0
+    }
+
+    It 'doet op poort 3389 eerst de RDP-aanvraag' {
+        $certificate = New-TestCertificate
+        try {
+            $server = Start-TestServer -Mode Rdp -Certificate $certificate -Connections 2 -Port 3389
+        }
+        catch {
+            Set-ItResult -Skipped -Because 'poort 3389 is op deze pc al in gebruik'
+            return
+        }
+        $result = Invoke-CPTlsScan -Target @([PSCustomObject]@{ ComputerName = 'test.local'; Address = '127.0.0.1'; Port = 3389 }) -TimeoutMilliseconds 3000
+        $output = @(Stop-TestServer $server)
+        $output[0] | Should -BeLike '03-00-00-13-0E-E0-*'
+        $result.Thumbprint | Should -Be $certificate.Thumbprint
     }
 
     It 'wacht samen een keer de timeout, niet een keer per eindpunt' {

@@ -83,6 +83,53 @@ Describe 'Get-CPRemoteCertificateData' {
         Should -Invoke Write-CPLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Info' -and $Message -like '*niet geinstalleerd op DC1*' }
     }
 
+    It 'logt een RDP-fout als waarschuwing en houdt de certificaten' {
+        Mock Invoke-Command {
+            New-RemoteRecord -Computer 'WEB1' -RecordType 'Certificate' -Properties @{ Thumbprint = 'AAA' }
+            New-RemoteRecord -Computer 'WEB1' -RecordType 'Status' -Properties @{ IISInstalled = $true; RdpError = 'Invalid namespace' }
+        }
+        @(Get-CPRemoteCertificateData -ComputerName 'WEB1' -WarningAction SilentlyContinue -WarningVariable warnings) | Should -HaveCount 1
+        Should -Invoke Write-CPLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -eq 'Het RDP-certificaat van WEB1 kon niet gelezen worden: Invalid namespace' }
+        "$warnings" | Should -BeLike '*RDP-certificaat van WEB1*'
+    }
+
+    Context 'het RDP-certificaat, in het echte scriptblock' {
+        BeforeEach {
+            Mock Invoke-Command {
+                foreach ($record in & $ScriptBlock) {
+                    $record | Add-Member -NotePropertyName PSComputerName -NotePropertyValue 'WEB1' -PassThru
+                }
+            }
+            Mock Get-Service { }
+            Mock Get-ChildItem { } -ParameterFilter { $Path -eq 'Cert:\LocalMachine\My' }
+            Mock Get-CimInstance { [PSCustomObject]@{ SSLCertificateSHA1Hash = 'abcdef0123456789abcdef0123456789abcdef01' } } -ParameterFilter { $ClassName -eq 'Win32_TSGeneralSetting' }
+            Mock Get-ItemProperty { [PSCustomObject]@{ PortNumber = 3390 } } -ParameterFilter { $LiteralPath -like '*WinStations\RDP-Tcp' }
+        }
+
+        It 'geeft een binding RDP voor een certificaat uit LocalMachine\My' {
+            Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like 'Cert:\LocalMachine\My\*' }
+            $binding = Get-CPRemoteCertificateData -ComputerName 'WEB1' | Where-Object RecordType -eq 'Binding'
+            $binding.SiteName | Should -Be 'RDP'
+            $binding.Protocol | Should -Be 'rdp'
+            $binding.Port | Should -Be 3390
+            $binding.BindingInformation | Should -Be '*:3390:'
+            $binding.CertificateHash | Should -Be 'ABCDEF0123456789ABCDEF0123456789ABCDEF01'
+            Should -Invoke Test-Path -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'Cert:\LocalMachine\My\abcdef0123456789abcdef0123456789abcdef01' }
+        }
+
+        It 'slaat het standaardcertificaat van RDP over, dat niet in LocalMachine\My staat' {
+            Mock Test-Path { $false } -ParameterFilter { $LiteralPath -like 'Cert:\LocalMachine\My\*' }
+            @(Get-CPRemoteCertificateData -ComputerName 'WEB1' -WarningVariable warnings) | Should -HaveCount 0
+            $warnings | Should -HaveCount 0
+        }
+
+        It 'neemt poort 3389 als het register geen poort geeft' {
+            Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like 'Cert:\LocalMachine\My\*' }
+            Mock Get-ItemProperty { } -ParameterFilter { $LiteralPath -like '*WinStations\RDP-Tcp' }
+            (Get-CPRemoteCertificateData -ComputerName 'WEB1').Port | Should -Be 3389
+        }
+    }
+
     Context 'het echte scriptblock, lokaal uitgevoerd' {
         It 'geeft platte records die serialisatie met diepte 1 overleven' {
             # Bootst remoting na: het scriptblock draait lokaal en elk record gaat door

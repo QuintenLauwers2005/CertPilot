@@ -1118,3 +1118,34 @@ De configuratie-uitbreiding met het `Discovery`-blok – waarmee `Find-CPTlsEndp
   - **Keuze 3 meldde "alle certificaten zijn OK" terwijl de inventaris mislukt was.** Een lege inventaris werd gelezen als een inventaris zonder problemen. Nu toont het menu een gele melding dat er geen certificaten gevonden werden, en stoppen keuze 2 en 3. Er kwam een test bij (445).
   - **Het secure channel van WEB1 was opnieuw stuk** ("Access is denied"). `Reset-ComputerMachinePassword` meldde eerst een fout wachtwoord (onzichtbaar getypt met `Read-Host -AsSecureString`), en kreeg daarna een leeg account omdat `Get-Credential` op WEB1 niets teruggaf. Met een zichtbaar getypt wachtwoord lukte het herstel, maar Netlogon gebruikte nog de oude verbinding: `nltest /sc_verify` bleef `ERROR_ACCESS_DENIED` geven. Na `nltest /sc_reset:certpilot.local` en een herstart gaf `Test-ComputerSecureChannel` `True`. DNS, poort 389 en de klok (7 s verschil) waren in orde.
 - **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`Reset-ComputerMachinePassword`, `Test-ComputerSecureChannel`, `nltest`), Claude Code.
+
+### Extra 6: RDP als tweede target
+
+- **Datum:** 15 november 2026
+- **Waarom:** CertPilot vernieuwde alleen certificaten die IIS gebruikt. Remote Desktop toont standaard een zelfondertekend certificaat, waardoor gebruikers een waarschuwing leren wegklikken. Met RDP als target krijgt RDP een certificaat van de lab-CA en wordt het op dezelfde manier vernieuwd. Het toont ook of de afspraak voor targets in `Targets\IIS.ps1` werkt: een nieuw doel zonder dat `Install-CPCertificate` moet veranderen.
+
+**Stap 1: het labo, en RDP-certificaten lezen**
+
+In deze lab-update is het script Initialize-CPLabRdp.ps1 toegevoegd om op WEB1 RDP in te schakelen met een zelfondertekend certificaat (CN=WEB1.certpilot.local) dat binnen 10 dagen verloopt, inclusief de benodigde firewallregel en rechten voor NETWORK SERVICE. De scripts Get-CPTlsCertificate.ps1, Invoke-CPTlsScan.ps1 en Get-CPRemoteCertificateData.ps1 zijn uitgebreid met RDP-ondersteuning (poort 3389), zodat RDP-certificaten nu zichtbaar worden in de inventaris en via de netwerkscan. De bijbehorende labtest controleert of het certificaat correct wordt herkend met status Waarschuwing en Sites = RDP.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Initialize-CPLabRdp.ps1` op WEB1 | RDP en de firewallregels stonden uit en staan nu aan; certificaat `42B4F834BB4ADC5AAEE1F83BE05018ECC81E9929`, geldig tot 25 november 2026; poort 3389, NLA aan |
+| `Get-CPCertificateInventory \| Test-CPCertificateExpiry`, met `Sites` RDP | `CN=WEB1.certpilot.local`, dezelfde thumbprint, 9 dagen, `Waarschuwing`, `Sites` = RDP |
+| `Find-CPTlsEndpoint -Credential $cred`, poort 3389 | 16 rijen (elke naam die naar 192.168.56.20 wijst), telkens dezelfde thumbprint, 9 dagen, `Waarschuwing`, `Tls13` |
+| Unit-tests | 455 geslaagd, 0 mislukt, codedekking 95,0%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **RDP begint niet meteen met TLS.** De client stuurt eerst een X.224 Connection Request met een RDP Negotiation Request van 19 bytes, en pas na het antwoord volgt de TLS-handshake. `Get-CPTlsCertificate -Rdp` vraagt TLS en NLA (CredSSP) samen: beide beginnen met een TLS-handshake, dus het certificaat is in beide gevallen te lezen. De scan gebruikt dit op poort 3389.
+  - **Alleen het RDP-certificaat in `LocalMachine\My` komt in de inventaris.** Het standaard zelfondertekende certificaat staat in de store `Remote Desktop`; CertPilot beheert dat niet.
+  - **RDP verschijnt als een binding met site `RDP`.** Zo werken de inventaris, de status en het rapport zonder aanpassing.
+  - **Het labscript laat NLA zoals het staat,** en maakt geen nieuw certificaat als het er al een is, tenzij met `-Reset`.
+  - **De firewallgroep op zijn resource-naam** (`@FirewallAPI.dll,-28752`), zodat het script ook werkt op een Windows in een andere taal.
+  - **Unit-tests met een nagebootste RDP-server op localhost,** die controleert of de aanvraag byte per byte klopt, en ook een weigering en de oude RDP-beveiliging zonder TLS nabootst.
+- **Vaststellingen:**
+  - **RDP en de firewallregels stonden uit op WEB1.** Dat verklaart waarom poort 3389 bij extra 5 overal `Geen verbinding` gaf.
+  - **RDP toont altijd hetzelfde certificaat, welke naam er ook meekomt.** Voor IIS bepaalt SNI het certificaat; voor RDP geeft de scan per naam een rij met hetzelfde certificaat.
+  - **WEB1 gebruikt TLS 1.3 voor RDP.**
+- **Wat misliep:**
+  - **Het script stond nog niet op WEB1:** `.\Initialize-CPLabRdp.ps1` in `C:\WINDOWS\system32` werd niet gevonden. Ik heb het via een PSSession naar `C:\CertPilotLab` gekopieerd.
+- **Bron:** Mijn eigen testuitvoer, Microsoft Open Specifications [MS-RDPBCGR] 2.2.1.1 en 2.2.1.2 (X.224 Connection Request en Confirm), Claude Code.

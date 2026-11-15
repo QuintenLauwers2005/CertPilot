@@ -1,12 +1,17 @@
 function Get-CPRemoteCertificateData {
     <#
     .SYNOPSIS
-        Haalt de ruwe certificaat- en IIS-bindinggegevens op van een of meer servers.
+        Haalt de ruwe certificaat- en bindinggegevens (IIS en RDP) op van een of meer servers.
     .DESCRIPTION
         Roept Invoke-Command een keer aan met alle servers, zodat ze parallel worden
         bevraagd. Geeft platte records terug met RecordType Certificate of Binding en
         een ComputerName. Een server die niet bereikbaar is of halverwege faalt, wordt
         gelogd en levert geen records op; de andere servers gaan gewoon door.
+
+        Het certificaat van Remote Desktop komt als een Binding met SiteName RDP en
+        Protocol rdp, maar alleen als het in LocalMachine\My staat. Het standaard
+        zelfondertekende certificaat van RDP staat in de store Remote Desktop: dat
+        beheert CertPilot niet, en het komt dus niet in de inventaris.
     #>
     [CmdletBinding()]
     param(
@@ -77,11 +82,39 @@ function Get-CPRemoteCertificateData {
             }
         }
 
+        # Remote Desktop: het certificaat staat in Win32_TSGeneralSetting, de poort in het register.
+        $rdpError = $null
+        try {
+            $setting = Get-CimInstance -Namespace 'root\cimv2\TerminalServices' -ClassName 'Win32_TSGeneralSetting' -Filter "TerminalName='RDP-Tcp'"
+            $rdpHash = if ($setting) { [string]$setting.SSLCertificateSHA1Hash } else { '' }
+            if ($rdpHash -and (Test-Path -LiteralPath ('Cert:\LocalMachine\My\{0}' -f $rdpHash))) {
+                $rdpPort = 3389
+                $winStation = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -ErrorAction SilentlyContinue
+                if ($winStation -and $winStation.PortNumber) {
+                    $rdpPort = [int]$winStation.PortNumber
+                }
+                [PSCustomObject]@{
+                    RecordType           = 'Binding'
+                    SiteName             = 'RDP'
+                    Protocol             = 'rdp'
+                    BindingInformation   = ('*:{0}:' -f $rdpPort)
+                    HostName             = ''
+                    Port                 = $rdpPort
+                    CertificateHash      = $rdpHash.ToUpperInvariant()
+                    CertificateStoreName = 'My'
+                }
+            }
+        }
+        catch {
+            $rdpError = $_.Exception.Message
+        }
+
         # Het statusrecord komt als laatste: zonder dit record is de server niet volledig gelukt.
         [PSCustomObject]@{
             RecordType   = 'Status'
             IISInstalled = $iisInstalled
             IISError     = $iisError
+            RdpError     = $rdpError
         }
     }
 
@@ -125,6 +158,11 @@ function Get-CPRemoteCertificateData {
         }
         elseif (-not $status.IISInstalled) {
             Write-CPLog -Level Info -Message ('IIS is niet geinstalleerd op {0}; geen bindings.' -f $status.PSComputerName)
+        }
+        if ($status.RdpError) {
+            $message = 'Het RDP-certificaat van {0} kon niet gelezen worden: {1}' -f $status.PSComputerName, $status.RdpError
+            Write-CPLog -Level Warning -Message $message
+            Write-Warning $message
         }
     }
 

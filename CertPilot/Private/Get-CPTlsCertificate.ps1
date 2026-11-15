@@ -28,6 +28,12 @@ function Get-CPTlsCertificate {
         en kiest de server zelf welk certificaat het toont.
     .PARAMETER TimeoutMilliseconds
         Hoelang er gewacht wordt op de verbinding, en daarna op de handshake.
+    .PARAMETER Rdp
+        De poort is Remote Desktop. RDP begint niet meteen met TLS: de client stuurt
+        eerst een X.224 Connection Request met een RDP Negotiation Request
+        ([MS-RDPBCGR] 2.2.1.1), en pas na het antwoord van de server volgt de
+        TLS-handshake. De aanvraag vraagt TLS en CredSSP (NLA); beide beginnen met
+        een TLS-handshake, dus het certificaat is in beide gevallen te lezen.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -44,7 +50,9 @@ function Get-CPTlsCertificate {
         [string]$ServerName,
 
         [ValidateRange(100, 60000)]
-        [int]$TimeoutMilliseconds = 2000
+        [int]$TimeoutMilliseconds = 2000,
+
+        [switch]$Rdp
     )
 
     if (-not $ServerName) {
@@ -95,15 +103,67 @@ function Get-CPTlsCertificate {
             $stream = $client.GetStream()
             $stream.ReadTimeout = $TimeoutMilliseconds
             $stream.WriteTimeout = $TimeoutMilliseconds
-            # Alleen lezen: of het certificaat vertrouwd is, beoordeelt CertPilot zelf niet.
-            $accept = [System.Net.Security.RemoteCertificateValidationCallback] { $true }
-            $ssl = [System.Net.Security.SslStream]::new($stream, $false, $accept)
-            try {
-                $ssl.AuthenticateAsClient($ServerName)
-                $authenticated = $true
+
+            $negotiated = $true
+            if ($Rdp) {
+                $negotiated = $false
+                try {
+                    # TPKT (4 bytes), X.224 Connection Request (7 bytes) en RDP_NEG_REQ
+                    # (8 bytes) met requestedProtocols = PROTOCOL_SSL (1) + PROTOCOL_HYBRID (2).
+                    [byte[]]$request = 0x03, 0x00, 0x00, 0x13, 0x0E, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, 0x03, 0x00, 0x00, 0x00
+                    $stream.Write($request, 0, $request.Length)
+
+                    # Het antwoord: eerst de TPKT-kop met de lengte, dan de rest.
+                    $response = [byte[]]::new(19)
+                    $received = 0
+                    $expected = 4
+                    while ($received -lt $expected) {
+                        $count = $stream.Read($response, $received, $expected - $received)
+                        if ($count -eq 0) {
+                            throw 'de server sloot de verbinding'
+                        }
+                        $received += $count
+                        if ($received -eq 4 -and $expected -eq 4) {
+                            if ($response[0] -ne 3) {
+                                throw 'het antwoord is geen RDP'
+                            }
+                            $expected = $response[2] * 256 + $response[3]
+                            if ($expected -lt 11 -or $expected -gt 19) {
+                                throw 'het antwoord is geen RDP'
+                            }
+                        }
+                    }
+                    if (($response[5] -band 0xF0) -ne 0xD0) {
+                        throw 'het antwoord is geen RDP'
+                    }
+                    # Zonder RDP_NEG_RSP kent de server alleen de oude RDP-beveiliging, zonder TLS.
+                    if ($expected -lt 19 -or ($response[11] -eq 0x02 -and [System.BitConverter]::ToUInt32($response, 15) -eq 0)) {
+                        throw 'de server gebruikt de oude RDP-beveiliging, zonder TLS'
+                    }
+                    if ($response[11] -eq 0x03) {
+                        throw ('de server weigert TLS en NLA (code {0})' -f $response[15])
+                    }
+                    if ($response[11] -ne 0x02) {
+                        throw 'het antwoord is geen RDP'
+                    }
+                    $negotiated = $true
+                }
+                catch {
+                    $result.Problem = 'Geen TLS: RDP: {0}' -f $_.Exception.GetBaseException().Message
+                }
             }
-            catch {
-                $result.Problem = 'Geen TLS: {0}' -f $_.Exception.GetBaseException().Message
+
+            if ($negotiated) {
+                # Alleen lezen: of het certificaat vertrouwd is, beoordeelt CertPilot zelf niet.
+                $accept = [System.Net.Security.RemoteCertificateValidationCallback] { $true }
+                $ssl = [System.Net.Security.SslStream]::new($stream, $false, $accept)
+                try {
+                    $ssl.AuthenticateAsClient($ServerName)
+                    $authenticated = $true
+                }
+                catch {
+                    $result.Problem = 'Geen TLS: {0}' -f $_.Exception.GetBaseException().Message
+                }
             }
         }
 

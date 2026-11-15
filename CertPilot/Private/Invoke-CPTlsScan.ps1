@@ -14,6 +14,9 @@ function Invoke-CPTlsScan {
         de functies van de module niet; daarom gaat de tekst van Get-CPTlsCertificate
         mee en wordt de functie daar opnieuw aangemaakt.
 
+        Poort 3389 is Remote Desktop: daar gaat eerst de RDP-aanvraag van
+        Get-CPTlsCertificate -Rdp, en dan pas de handshake.
+
         Elk eindpunt geeft een object met dezelfde eigenschappen als Get-CPTlsCertificate.
         De volgorde is die waarin ze klaar zijn, niet die van de invoer.
     .PARAMETER Target
@@ -114,6 +117,9 @@ function Invoke-CPTlsScan {
         }
         if ($_.Address) {
             $parameters.Address = $_.Address
+        }
+        if ([int]$_.Port -eq 3389) {
+            $parameters.Rdp = $true
         }
         Get-CPTlsCertificate @parameters
     }
