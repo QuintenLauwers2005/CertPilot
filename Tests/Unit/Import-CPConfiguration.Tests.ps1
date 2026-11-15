@@ -1,5 +1,6 @@
 BeforeAll {
     . "$PSScriptRoot\..\..\CertPilot\Private\Import-CPConfiguration.ps1"
+    . "$PSScriptRoot\..\..\CertPilot\Private\ConvertFrom-CPSubnet.ps1"
 
     # Schrijft een configuratiebestand in TestDrive:. Elke sleutel kan je weglaten
     # of vervangen, zodat elke test alleen toont wat ze verandert.
@@ -180,6 +181,47 @@ Describe 'Import-CPConfiguration' {
         ) {
             $path = New-ConfigFile -Values @{ Notification = $Notification }
             { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage $Message
+        }
+    }
+
+    Context 'het optionele blok Discovery' {
+        It 'is niet verplicht' {
+            (Import-CPConfiguration -Path (New-ConfigFile)).Discovery | Should -BeNullOrEmpty
+        }
+
+        It 'geeft de zone terug, met poort 443 als standaard' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Discovery = "@{ ZoneName = 'certpilot.local'; DnsServer = '192.168.56.10' }" })
+            $config.Discovery.ZoneName | Should -Be 'certpilot.local'
+            $config.Discovery.DnsServer | Should -Be '192.168.56.10'
+            $config.Discovery.Subnet | Should -BeNullOrEmpty
+            $config.Discovery.Port | Should -Be @(443)
+        }
+
+        It 'aanvaardt alleen bereiken, met eigen poorten' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Discovery = "@{ Subnet = @('192.168.56.0/24', '10.0.0.0/24'); Port = @(443, 3389) }" })
+            $config.Discovery.ZoneName | Should -BeNullOrEmpty
+            $config.Discovery.Subnet | Should -Be @('192.168.56.0/24', '10.0.0.0/24')
+            $config.Discovery.Port | Should -Be @(443, 3389)
+        }
+
+        It 'weigert <Omschrijving>' -TestCases @(
+            @{ Omschrijving = 'een zone zonder DNS-server'; Discovery = "@{ ZoneName = 'certpilot.local' }"; Message = '*Discovery.ZoneName en Discovery.DnsServer horen samen*' }
+            @{ Omschrijving = 'een lege DNS-server'; Discovery = "@{ ZoneName = 'certpilot.local'; DnsServer = '' }"; Message = '*Discovery.DnsServer moet een niet-lege tekst zijn*' }
+            @{ Omschrijving = 'een blok zonder bron'; Discovery = '@{ Port = 443 }'; Message = '*Discovery heeft ZoneName en DnsServer nodig, of Subnet*' }
+            @{ Omschrijving = 'een te groot bereik'; Discovery = "@{ Subnet = '10.0.0.0/8' }"; Message = '*Discovery.Subnet: Het bereik 10.0.0.0/8 is te groot*' }
+            @{ Omschrijving = 'een ongeldig bereik'; Discovery = "@{ Subnet = 'web1' }"; Message = '*Discovery.Subnet: Ongeldig bereik "web1"*' }
+            @{ Omschrijving = 'een poort buiten het bereik'; Discovery = "@{ Subnet = '10.0.0.0/24'; Port = 70000 }"; Message = '*Discovery.Port moet*' }
+            @{ Omschrijving = 'een poort als tekst'; Discovery = "@{ Subnet = '10.0.0.0/24'; Port = 'https' }"; Message = '*Discovery.Port moet*' }
+            @{ Omschrijving = 'een tekst in plaats van een blok'; Discovery = "'certpilot.local'"; Message = '*Discovery moet een blok*' }
+        ) {
+            $path = New-ConfigFile -Values @{ Discovery = $Discovery }
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage $Message
+        }
+
+        It 'waarschuwt voor een onbekende sleutel in het blok' {
+            $path = New-ConfigFile -Values @{ Discovery = "@{ Subnet = '10.0.0.0/24'; Poort = 443 }" }
+            $null = Import-CPConfiguration -Path $path -WarningVariable warnings -WarningAction SilentlyContinue
+            "$warnings" | Should -BeLike '*Onbekende sleutel Discovery.Poort*'
         }
     }
 

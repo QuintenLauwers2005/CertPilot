@@ -17,6 +17,9 @@ function Find-CPTlsEndpoint {
         een server met alleen SNI-bindings toont niets. Wil je de sites van zo'n server
         vinden, gebruik dan -ZoneName.
 
+        Zonder -ComputerName, -Subnet, -ZoneName en pipeline-invoer komen de bronnen
+        (en de poorten, als -Port ontbreekt) uit het blok Discovery in de configuratie.
+
         Elk resultaat zegt met InConfiguration of de server in Servers van de
         configuratie staat, op naam of op IP-adres. Zo zie je meteen welke
         certificaten CertPilot nu niet beheert. Zonder configuratie is InConfiguration leeg.
@@ -100,6 +103,11 @@ function Find-CPTlsEndpoint {
         Toont de certificaten op servers die niet in Servers van de configuratie staan.
 
     .EXAMPLE
+        Find-CPTlsEndpoint -Credential $cred | Export-CPReport
+
+        Scant wat in het blok Discovery van de configuratie staat, en maakt er een rapport van.
+
+    .EXAMPLE
         Find-CPTlsEndpoint -Subnet 192.168.56.0/24 -Port 3389 | Where-Object SelfSigned
 
         Toont de servers waarvan RDP een self-signed certificaat gebruikt.
@@ -164,11 +172,30 @@ function Find-CPTlsEndpoint {
 
     begin {
         $maximumAddresses = 1024
+        $configuration = Get-CPOptionalConfiguration -BoundParameters $PSBoundParameters
+        $thresholds = Get-CPExpiryThreshold -BoundParameters $PSBoundParameters -Configuration $configuration
+
+        # Geen enkele bron opgegeven: die uit het blok Discovery van de configuratie.
+        $noSource = -not $PSBoundParameters.ContainsKey('ComputerName') -and -not $Subnet -and -not $ZoneName -and
+            -not $DnsServer -and -not $MyInvocation.ExpectingInput
+        if ($noSource -and $configuration -and $configuration.Discovery) {
+            $discovery = $configuration.Discovery
+            Write-Verbose ('Bronnen uit het blok Discovery in {0}' -f $configuration.Path)
+            if ($discovery.ZoneName) {
+                $ZoneName = $discovery.ZoneName
+                $DnsServer = $discovery.DnsServer
+            }
+            if ($discovery.Subnet) {
+                $Subnet = $discovery.Subnet
+            }
+            if (-not $PSBoundParameters.ContainsKey('Port')) {
+                $Port = $discovery.Port
+            }
+        }
+
         if ([bool]$ZoneName -ne [bool]$DnsServer) {
             throw 'Geef -ZoneName en -DnsServer samen op.'
         }
-        $configuration = Get-CPOptionalConfiguration -BoundParameters $PSBoundParameters
-        $thresholds = Get-CPExpiryThreshold -BoundParameters $PSBoundParameters -Configuration $configuration
 
         # De bereiken eerst uitrekenen: een fout bereik stopt alles voor er iets gescand wordt.
         $addresses = New-Object -TypeName 'System.Collections.Generic.List[string]'
@@ -199,7 +226,7 @@ function Find-CPTlsEndpoint {
                 Write-Warning 'Geen namen ontvangen via de pipeline; er is niets gescand.'
                 return
             }
-            throw 'Geef -ComputerName, -Subnet of -ZoneName op.'
+            throw 'Geef -ComputerName, -Subnet of -ZoneName op, of zet een blok Discovery in de configuratie.'
         }
 
         $sources = New-Object -TypeName 'System.Collections.Generic.List[string]'

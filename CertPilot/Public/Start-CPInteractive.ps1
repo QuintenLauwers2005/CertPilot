@@ -13,6 +13,8 @@ function Start-CPInteractive {
           3. Certificaten vernieuwen (Invoke-CPCertificateRenewal, Install-CPCertificate),
              pas na een overzicht en een bevestiging
           4. De laatste regels van het logbestand van vandaag tonen
+          5. Het netwerk scannen (Find-CPTlsEndpoint) met het blok Discovery uit de
+             configuratie, en eventueel een rapport maken
           0. Afsluiten
 
         De servers, drempels en mappen komen uit de configuratie. Het account wordt
@@ -86,7 +88,25 @@ function Start-CPInteractive {
     $status = $null
     $getStatus = {
         Write-Host ('Inventaris van {0} ...' -f ($configuration.Servers -join ', '))
-        @(Get-CPCertificateInventory -Credential $Credential @configurationParameters | Test-CPCertificateExpiry @configurationParameters)
+        $found = @(Get-CPCertificateInventory -Credential $Credential @configurationParameters | Test-CPCertificateExpiry @configurationParameters)
+        if ($found.Count -eq 0) {
+            # Geen certificaten is iets anders dan alles OK: meestal was een server onbereikbaar.
+            Write-Host 'Er werden geen certificaten gevonden. Kijk de waarschuwingen hierboven na.' -ForegroundColor Yellow
+        }
+        $found
+    }
+
+    # Het rapport schrijven en het HTML-bestand openen: voor keuze 2 en 5.
+    $writeReport = {
+        param($reportItems)
+        $files = @($reportItems | Export-CPReport @configurationParameters)
+        foreach ($file in $files) {
+            Write-Host ('Geschreven: {0}' -f $file.FullName)
+        }
+        $html = $files | Where-Object { $_.Extension -eq '.html' } | Select-Object -First 1
+        if ($html) {
+            Invoke-Item -LiteralPath $html.FullName
+        }
     }
 
     Write-CPLog -Message 'Menu gestart'
@@ -97,6 +117,7 @@ function Start-CPInteractive {
         Write-Host '  2. Rapport maken (CSV en HTML)'
         Write-Host '  3. Certificaten vernieuwen'
         Write-Host '  4. Logbestand van vandaag tonen'
+        Write-Host '  5. Netwerk scannen'
         Write-Host '  0. Afsluiten'
         $choice = Read-Host 'Keuze'
 
@@ -119,18 +140,17 @@ function Start-CPInteractive {
                     if (-not $status) {
                         $status = & $getStatus
                     }
-                    $files = @($status | Export-CPReport @configurationParameters)
-                    foreach ($file in $files) {
-                        Write-Host ('Geschreven: {0}' -f $file.FullName)
+                    if ($status.Count -eq 0) {
+                        break
                     }
-                    $html = $files | Where-Object { $_.Extension -eq '.html' } | Select-Object -First 1
-                    if ($html) {
-                        Invoke-Item -LiteralPath $html.FullName
-                    }
+                    & $writeReport $status
                 }
                 '3' {
                     if (-not $status) {
                         $status = & $getStatus
+                    }
+                    if ($status.Count -eq 0) {
+                        break
                     }
                     $todo = @($status | Where-Object { $_.Status -in $renewable })
                     if ($todo.Count -eq 0) {
@@ -176,12 +196,36 @@ function Start-CPInteractive {
                         Write-Host ('Er is vandaag nog geen logbestand ({0}).' -f $logFile)
                     }
                 }
+                '5' {
+                    if (-not $configuration.Discovery) {
+                        Write-Host 'Zet een blok Discovery in de configuratie om het netwerk te scannen (zie CertPilot.example.psd1).' -ForegroundColor Yellow
+                        break
+                    }
+                    Write-Host 'Netwerk scannen ...'
+                    $scan = @(Find-CPTlsEndpoint -Credential $Credential @configurationParameters)
+                    if ($scan.Count -eq 0) {
+                        Write-Host 'Geen certificaten gevonden.'
+                        break
+                    }
+                    $scan | Format-Table -Property ComputerName, Address, Port, DaysRemaining, Status,
+                    @{ Name = 'In configuratie'; Expression = { if ($null -eq $_.InConfiguration) { '' } elseif ($_.InConfiguration) { 'ja' } else { 'nee' } } } -AutoSize |
+                        Out-Host
+                    $scan | Group-Object -Property Status -NoElement | Format-Table -Property Name, Count -AutoSize | Out-Host
+                    $unmanaged = @($scan | Where-Object { $_.InConfiguration -eq $false }).Count
+                    if ($unmanaged -gt 0) {
+                        Write-Host ('{0} certificaat/certificaten op een server die niet in Servers staat.' -f $unmanaged) -ForegroundColor Yellow
+                    }
+                    $answer = Read-Host 'Rapport maken? (j/n)'
+                    if ($answer -match '^\s*j') {
+                        & $writeReport $scan
+                    }
+                }
                 '0' {
                     Write-CPLog -Message 'Menu gesloten'
                     return
                 }
                 default {
-                    Write-Host ('Onbekende keuze: {0}. Kies 0, 1, 2, 3 of 4.' -f $choice) -ForegroundColor Yellow
+                    Write-Host ('Onbekende keuze: {0}. Kies 0, 1, 2, 3, 4 of 5.' -f $choice) -ForegroundColor Yellow
                 }
             }
         }

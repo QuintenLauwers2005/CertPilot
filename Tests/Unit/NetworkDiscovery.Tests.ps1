@@ -453,7 +453,7 @@ Describe 'Find-CPTlsEndpoint' {
     }
 
     It 'vraagt -ComputerName, -Subnet of -ZoneName' {
-        { Find-CPTlsEndpoint } | Should -Throw -ExpectedMessage 'Geef -ComputerName, -Subnet of -ZoneName op.'
+        { Find-CPTlsEndpoint } | Should -Throw -ExpectedMessage 'Geef -ComputerName, -Subnet of -ZoneName op, of zet een blok Discovery in de configuratie.'
     }
 
     Context 'DNS-zone als bron' {
@@ -528,6 +528,45 @@ Describe 'Find-CPTlsEndpoint' {
             Mock Get-CPDnsZoneHost -ModuleName CertPilot { throw 'De zone certpilot.local kon niet gelezen worden op dc1: Access is denied' }
             { Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' } | Should -Throw -ExpectedMessage '*Access is denied'
             Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 0
+        }
+    }
+
+    Context 'het blok Discovery uit de configuratie' {
+        BeforeEach {
+            Mock Import-CPConfiguration -ModuleName CertPilot {
+                [PSCustomObject]@{
+                    Path = $Path; Servers = @('192.168.56.20'); CriticalDays = 7; WarningDays = 16
+                    Discovery = [PSCustomObject]@{ ZoneName = 'certpilot.local'; DnsServer = '192.168.56.10'; Subnet = [string[]]@('192.168.56.20/32'); Port = [int[]]@(443, 3389) }
+                }
+            }
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot { [PSCustomObject]@{ Name = 'ok-01.certpilot.local'; Address = '192.168.56.20' } }
+        }
+
+        It 'scant de zone, het bereik en de poorten uit de configuratie als er geen bron is' {
+            $credential = New-Object System.Management.Automation.PSCredential ('CERTPILOT\Administrator', (ConvertTo-SecureString 'x' -AsPlainText -Force))
+            $null = Find-CPTlsEndpoint -ConfigurationPath 'TestDrive:\x.psd1' -Credential $credential
+            Should -Invoke Get-CPDnsZoneHost -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $ZoneName -eq 'certpilot.local' -and $DnsServer -eq '192.168.56.10' -and $Credential.UserName -eq 'CERTPILOT\Administrator'
+            }
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                ($Target | ForEach-Object { '{0}:{1}' -f $_.ComputerName, $_.Port }) -join ',' -eq 'ok-01.certpilot.local:443,ok-01.certpilot.local:3389,192.168.56.20:443,192.168.56.20:3389'
+            }
+        }
+
+        It 'laat -Port voorgaan op de poorten uit de configuratie' {
+            $null = Find-CPTlsEndpoint -ConfigurationPath 'TestDrive:\x.psd1' -Port 8443
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { (@($Target.Port | Sort-Object -Unique) -join ',') -eq '8443' }
+        }
+
+        It 'negeert het blok als er een bron opgegeven is' {
+            $null = Find-CPTlsEndpoint -ComputerName 'web.local' -ConfigurationPath 'TestDrive:\x.psd1'
+            Should -Invoke Get-CPDnsZoneHost -ModuleName CertPilot -Times 0
+            Should -Invoke Invoke-CPTlsScan -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { ($Target.ComputerName -join ',') -eq 'web.local' }
+        }
+
+        It 'negeert het blok bij invoer uit de pipeline' {
+            $null = 'web.local' | Find-CPTlsEndpoint -ConfigurationPath 'TestDrive:\x.psd1'
+            Should -Invoke Get-CPDnsZoneHost -ModuleName CertPilot -Times 0
         }
     }
 

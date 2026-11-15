@@ -155,6 +155,16 @@ Describe 'Start-CPInteractive' {
             Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 0
         }
 
+        It 'zegt niet dat alles OK is als er geen certificaten gevonden werden' {
+            Mock Get-CPCertificateInventory -ModuleName CertPilot { }
+            Set-Answers '3', '2', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Write-Host -ModuleName CertPilot -Times 2 -Exactly -ParameterFilter { "$Object" -eq 'Er werden geen certificaten gevonden. Kijk de waarschuwingen hierboven na.' }
+            Should -Invoke Write-Host -ModuleName CertPilot -Times 0 -ParameterFilter { "$Object" -like 'Er is niets te vernieuwen*' }
+            Should -Invoke Export-CPReport -ModuleName CertPilot -Times 0
+            Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 0
+        }
+
         It 'haalt na een vernieuwing een nieuwe inventaris op' {
             Set-Answers '3', 'j', '1', '0'
             Start-CPInteractive -Credential $adminCredential
@@ -171,6 +181,51 @@ Describe 'Start-CPInteractive' {
             Set-Answers '4', '0'
             Start-CPInteractive -Credential $adminCredential
             Should -Invoke Out-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $InputObject -eq 'regel' }
+        }
+
+        It 'keuze 5 zonder blok Discovery legt uit wat er nodig is, en scant niets' {
+            Mock Find-CPTlsEndpoint -ModuleName CertPilot { }
+            Set-Answers '5', '0'
+            Start-CPInteractive -Credential $adminCredential
+            Should -Invoke Find-CPTlsEndpoint -ModuleName CertPilot -Times 0
+            Should -Invoke Write-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { "$Object" -like 'Zet een blok Discovery*' }
+        }
+
+        Context 'keuze 5 met een blok Discovery' {
+            BeforeEach {
+                Mock Import-CPConfiguration -ModuleName CertPilot {
+                    [PSCustomObject]@{ Servers = [string[]]@('WEB1'); ReportPath = 'C:\rapporten'; Discovery = [PSCustomObject]@{ ZoneName = 'certpilot.local'; DnsServer = 'dc1'; Port = [int[]]@(443) } }
+                }
+                Mock Find-CPTlsEndpoint -ModuleName CertPilot {
+                    [PSCustomObject]@{ PSTypeName = 'CertPilot.TlsEndpoint'; ComputerName = 'ok-01.certpilot.local'; Status = 'OK'; InConfiguration = $true }
+                    [PSCustomObject]@{ PSTypeName = 'CertPilot.TlsEndpoint'; ComputerName = 'nas.certpilot.local'; Status = 'Kritiek'; InConfiguration = $false }
+                }
+            }
+
+            It 'scant met het account en de configuratie, en meldt wat niet in Servers staat' {
+                Set-Answers '5', 'n', '0'
+                Start-CPInteractive -Credential $adminCredential -ConfigurationPath 'C:\test.psd1'
+                Should -Invoke Find-CPTlsEndpoint -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                    $Credential.UserName -eq 'CERTPILOT\admin' -and $ConfigurationPath -eq 'C:\test.psd1'
+                }
+                Should -Invoke Write-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { "$Object" -eq '1 certificaat/certificaten op een server die niet in Servers staat.' }
+                Should -Invoke Export-CPReport -ModuleName CertPilot -Times 0
+            }
+
+            It 'maakt na een j een rapport van de scan en opent de HTML' {
+                Set-Answers '5', 'j', '0'
+                Start-CPInteractive -Credential $adminCredential
+                Should -Invoke Export-CPReport -ModuleName CertPilot -Times 2 -Exactly -ParameterFilter { $InputObject.PSObject.TypeNames[0] -eq 'CertPilot.TlsEndpoint' }
+                Should -Invoke Invoke-Item -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'C:\rapporten\r.html' }
+            }
+
+            It 'vraagt geen rapport als er niets gevonden werd' {
+                Mock Find-CPTlsEndpoint -ModuleName CertPilot { }
+                Set-Answers '5', '0'
+                Start-CPInteractive -Credential $adminCredential
+                Should -Invoke Write-Host -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { "$Object" -eq 'Geen certificaten gevonden.' }
+                Should -Invoke Read-Host -ModuleName CertPilot -Times 2 -Exactly
+            }
         }
 
         It 'meldt een onbekende keuze en toont het menu opnieuw' {

@@ -38,6 +38,16 @@
         DnsServer    = '192.168.56.10'
     }
 
+    # Optioneel: wat Find-CPTlsEndpoint (en keuze 5 in Start-CPInteractive) scant als je
+    # geen bron opgeeft. ZoneName en DnsServer: elke naam met een A-record in de zone,
+    # met het adres uit de zone en de naam als SNI. Subnet: IPv4-bereiken, samen hoogstens
+    # 1024 adressen. Port: standaard 443. Scan alleen een netwerk dat je zelf beheert.
+    Discovery    = @{
+        ZoneName  = 'certpilot.local'
+        DnsServer = '192.168.56.10'
+        Port      = @(443, 3389)
+    }
+
     # Optioneel: een melding in Teams na Invoke-CPAutoRenewal (en dus na de geplande taak).
     # Maak in een Teams-kanaal een workflow met de sjabloon "Send webhook alerts to a
     # channel", en bewaar het webhook-adres in een bestand BUITEN de repository: wie het

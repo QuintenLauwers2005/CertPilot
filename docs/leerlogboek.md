@@ -1081,3 +1081,40 @@ De integratie van DNS-zones als bron voor de netwerkscanner – via de nieuwe pa
   - **`$result.Address` op een lijst gaf niet de adressen maar de ingebouwde methode `Array.Address`.** De test haalt ze nu per element op, en de help vermeldt het.
   - **Ik verwachtte "actively refused" op DC1,** maar de firewall laat de verbinding vallen.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+**Stap 3: het blok Discovery, het scanrapport en keuze 5 in het menu**
+
+- **Datum:** 15 november 2026
+
+De configuratie-uitbreiding met het `Discovery`-blok – waarmee `Find-CPTlsEndpoint` automatisch als bron fungeert wanneer er geen expliciete parameters of pipeline-invoer worden meegegeven – en de naadloze integratie van netwerkscanresultaten in zowel `Export-CPReport` (voorzien van extra kolommen en een logische sortering voor eindpunten zonder certificaat) als het interactieve menu onder de nieuwe keuze 5 ("Netwerk scannen") zijn succesvol doorgevoerd en grondig getest met 444 geslaagde tests bij een codedekking van 95,2%. Tijdens de praktijktest laadde de module het `Discovery`-blok vlekkeloos in, leverde de geautomatiseerde netwerkscan op basis van de DNS-zone de verwachte resultaten op voor zowel poort 443 als 3389, en konden deze gegevens moeiteloos worden geëxporteerd naar een overzichtelijk scanrapport of direct via het interactieve menu worden aangeroepen.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Find-CPTlsEndpoint -Credential $cred -IncludeFailed -TimeoutMilliseconds 500`, zonder bron | De zone en de poorten uit het blok `Discovery`: 20 namen × poort 443 en 3389 = 40 eindpunten |
+| De 15 sites op poort 443 | 192.168.56.20, `InConfiguration` True; 13 `OK`, waarschuwing-02 `Waarschuwing` (12), waarschuwing-01 `Kritiek` (6) |
+| Poort 3389 | Overal `Geen verbinding` |
+| `WEB1.certpilot.local` | 443 `Geen TLS`, `InConfiguration` True |
+| `certpilot.local`, `dc1`, `DomainDnsZones`, `ForestDnsZones` | 192.168.56.10, `Geen verbinding`, `InConfiguration` False |
+| `$scan \| Export-CPReport` | `certpilot-scan-2026-11-15-001903.csv` en `.html` |
+| Menu, keuze 1 en 3, eerste poging | "Access is denied" bij remoting naar WEB1; keuze 3 meldde toch "Er is niets te vernieuwen: alle certificaten zijn OK." |
+| Menu, keuze 1, na het herstel van WEB1 | 15 certificaten: 14 `OK`, 1 `Waarschuwing` (waarschuwing-02, 11 dagen) |
+| Menu, keuze 5 en `j` | 15 eindpunten met een certificaat, allemaal "In configuratie" ja; `certpilot-scan-2026-11-15-213909.csv` en `.html` |
+| Unit-tests na de correctie van het menu | 445 geslaagd, 0 mislukt, codedekking 95,2%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **Het blok `Discovery` is optioneel.** `Find-CPTlsEndpoint` gebruikt het alleen als er geen `-ComputerName`, `-Subnet`, `-ZoneName` of pipeline-invoer is. Een parameter wint altijd, ook `-Port`.
+  - **De configuratie wordt bij het laden gecontroleerd,** zoals de rest van het bestand: `ZoneName` en `DnsServer` samen, elk bereik via `ConvertFrom-CPSubnet` (dus ook de grens van /22), poorten van 1 tot 65535. Een fout komt zo meteen bij de start, niet pas bij de scan.
+  - **Een rapport is ofwel een inventaris, ofwel een scan.** De twee hebben andere kolommen; gemengde invoer wordt met een fout overgeslagen. Een scanrapport heet `certpilot-scan-...` en krijgt de kolommen Adres, Poort en In configuratie. Eindpunten zonder certificaat staan onderaan.
+  - **Keuze 5 toont alleen eindpunten met een certificaat** (zonder `-IncludeFailed`), en meldt apart hoeveel certificaten op een server staan die niet in `Servers` voorkomt.
+  - **Het menu maakt het rapport pas na een vraag,** met dezelfde code als keuze 2.
+  - **Zonder blok `Discovery` toont keuze 5 een melding** in plaats van een fout.
+- **Vaststellingen:**
+  - **De scan via het netwerk en de inventaris via remoting geven dezelfde dagen en dezelfde status** (keuze 5 en keuze 1).
+  - **De scan werkte ook toen remoting naar WEB1 mislukte.** Alleen het lezen van de zone gebruikt remoting, en dan naar DC1. De scan is zo een tweede manier om certificaten te zien als de inventaris faalt.
+  - **Het menu toont 15 rijen, de test met `-IncludeFailed` 40.** Het verschil zijn de eindpunten zonder certificaat.
+- **Wat misliep:**
+  - **Mijn eigen `CertPilot.psd1` had nog geen blok `Discovery`,** alleen het voorbeeldbestand. `Find-CPTlsEndpoint` zonder bron gaf daarom een fout, en mijn variabele `$scan` hield nog de resultaten van een oudere scan van het subnet. Na het toevoegen van het blok en `$scan = $null` werkte het.
+  - **Het commando van Claude Code om het rapport te openen gaf een parsefout.** Het gecorrigeerde commando werkte.
+  - **Keuze 3 meldde "alle certificaten zijn OK" terwijl de inventaris mislukt was.** Een lege inventaris werd gelezen als een inventaris zonder problemen. Nu toont het menu een gele melding dat er geen certificaten gevonden werden, en stoppen keuze 2 en 3. Er kwam een test bij (445).
+  - **Het secure channel van WEB1 was opnieuw stuk** ("Access is denied"). `Reset-ComputerMachinePassword` meldde eerst een fout wachtwoord (onzichtbaar getypt met `Read-Host -AsSecureString`), en kreeg daarna een leeg account omdat `Get-Credential` op WEB1 niets teruggaf. Met een zichtbaar getypt wachtwoord lukte het herstel, maar Netlogon gebruikte nog de oude verbinding: `nltest /sc_verify` bleef `ERROR_ACCESS_DENIED` geven. Na `nltest /sc_reset:certpilot.local` en een herstart gaf `Test-ComputerSecureChannel` `True`. DNS, poort 389 en de klok (7 s verschil) waren in orde.
+- **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`Reset-ComputerMachinePassword`, `Test-ComputerSecureChannel`, `nltest`), Claude Code.

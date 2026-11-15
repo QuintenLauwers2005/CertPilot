@@ -40,7 +40,7 @@ function Import-CPConfiguration {
 
     $requiredKeys = 'Servers', 'CriticalDays', 'WarningDays', 'LogPath', 'ReportPath'
     # Optioneel: alleen nodig om te vernieuwen, niet om te inventariseren.
-    $optionalKeys = @('Acme', 'Notification')
+    $optionalKeys = @('Acme', 'Notification', 'Discovery')
     $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
     foreach ($key in $requiredKeys) {
@@ -213,6 +213,70 @@ function Import-CPConfiguration {
         }
     }
 
+    # Optioneel: wat Find-CPTlsEndpoint scant als er geen bron opgegeven wordt.
+    $discovery = $null
+    if ($data.ContainsKey('Discovery')) {
+        $discoveryKeys = 'ZoneName', 'DnsServer', 'Subnet', 'Port'
+        if ($data.Discovery -isnot [hashtable]) {
+            $problems.Add('Discovery moet een blok @{ ... } zijn met ZoneName en DnsServer, of Subnet.')
+        }
+        else {
+            $discoveryValid = $true
+            foreach ($key in 'ZoneName', 'DnsServer') {
+                $value = $data.Discovery[$key]
+                if ($data.Discovery.ContainsKey($key) -and ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value))) {
+                    $problems.Add(('Discovery.{0} moet een niet-lege tekst zijn.' -f $key))
+                    $discoveryValid = $false
+                }
+            }
+            if ($data.Discovery.ContainsKey('ZoneName') -ne $data.Discovery.ContainsKey('DnsServer')) {
+                $problems.Add('Discovery.ZoneName en Discovery.DnsServer horen samen.')
+                $discoveryValid = $false
+            }
+
+            $subnets = @()
+            if ($data.Discovery.ContainsKey('Subnet')) {
+                $subnets = @($data.Discovery.Subnet)
+                foreach ($range in $subnets) {
+                    try {
+                        $null = ConvertFrom-CPSubnet -Subnet $range
+                    }
+                    catch {
+                        $problems.Add(('Discovery.Subnet: {0}' -f $_.Exception.Message))
+                        $discoveryValid = $false
+                    }
+                }
+            }
+            if (-not $data.Discovery.ContainsKey('ZoneName') -and $subnets.Count -eq 0) {
+                $problems.Add('Discovery heeft ZoneName en DnsServer nodig, of Subnet.')
+                $discoveryValid = $false
+            }
+
+            $ports = @(443)
+            if ($data.Discovery.ContainsKey('Port')) {
+                $ports = @($data.Discovery.Port)
+                if ($ports.Count -eq 0 -or @($ports | Where-Object { $_ -isnot [int] -or $_ -lt 1 -or $_ -gt 65535 }).Count -gt 0) {
+                    $problems.Add('Discovery.Port moet een of meer poortnummers tussen 1 en 65535 bevatten.')
+                    $discoveryValid = $false
+                }
+            }
+            foreach ($key in $data.Discovery.Keys) {
+                if ($key -notin $discoveryKeys) {
+                    Write-Warning ('Onbekende sleutel Discovery.{0} in {1} wordt genegeerd.' -f $key, $fullPath)
+                }
+            }
+
+            if ($discoveryValid) {
+                $discovery = [PSCustomObject]@{
+                    ZoneName  = $data.Discovery.ZoneName
+                    DnsServer = $data.Discovery.DnsServer
+                    Subnet    = [string[]]$subnets
+                    Port      = [int[]]$ports
+                }
+            }
+        }
+    }
+
     if ($problems.Count -gt 0) {
         throw [System.IO.InvalidDataException]::new(
             ('Fout in configuratiebestand {0}:{1}{2}' -f $fullPath, [Environment]::NewLine, ($problems -join [Environment]::NewLine))
@@ -229,5 +293,6 @@ function Import-CPConfiguration {
         ReportPath   = $resolvedPaths.ReportPath
         Acme         = $acme
         Notification = $notification
+        Discovery    = $discovery
     }
 }

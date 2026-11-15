@@ -12,9 +12,16 @@ function Export-CPReport {
         De bestanden heten certpilot-rapport-<datum>-<tijd>.csv en .html, zodat een
         nieuw rapport een ouder nooit overschrijft.
 
+        Neemt ook de resultaten van Find-CPTlsEndpoint aan. Dan volgt een rapport van
+        de netwerkscan, certpilot-scan-<datum>-<tijd>, met per eindpunt ook het adres,
+        de poort en of de server in de configuratie staat. Eindpunten zonder
+        certificaat (met -IncludeFailed) staan onderaan. Een inventaris en een scan
+        samen in een rapport kan niet: het eerste object bepaalt het soort rapport.
+
     .PARAMETER InputObject
         Een object van het type CertPilot.CertificateInventoryItem met een eigenschap
-        Status. Stuur de inventaris dus eerst door Test-CPCertificateExpiry.
+        Status (stuur de inventaris dus eerst door Test-CPCertificateExpiry), of een
+        CertPilot.TlsEndpoint van Find-CPTlsEndpoint.
 
     .PARAMETER Path
         De map voor de rapporten. Wordt aangemaakt als ze nog niet bestaat. Zonder
@@ -39,6 +46,12 @@ function Export-CPReport {
         $inventaris | Test-CPCertificateExpiry | Export-CPReport -Path .\reports -Delimiter ';'
 
         Maakt een CSV die Excel met een Belgische taalinstelling meteen in kolommen opent.
+
+    .EXAMPLE
+        Find-CPTlsEndpoint -ZoneName certpilot.local -DnsServer 192.168.56.10 -Credential $cred |
+            Export-CPReport -Path .\reports
+
+        Maakt een rapport van de netwerkscan.
 
     .EXAMPLE
         $inventaris | Test-CPCertificateExpiry | Export-CPReport -Path .\reports -WhatIf
@@ -76,10 +89,20 @@ function Export-CPReport {
 
     begin {
         $items = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        $isScan = $null
     }
 
     process {
-        if (-not (Test-CPInventoryItem -InputObject $InputObject)) {
+        if (-not (Test-CPInventoryItem -InputObject $InputObject -TypeName 'CertPilot.CertificateInventoryItem', 'CertPilot.TlsEndpoint')) {
+            return
+        }
+        $itemIsScan = @($InputObject.PSObject.TypeNames | Where-Object { $_ -match '(^|\.)CertPilot\.TlsEndpoint$' }).Count -gt 0
+        if ($null -eq $isScan) {
+            $isScan = $itemIsScan
+        }
+        elseif ($itemIsScan -ne $isScan) {
+            Write-Error -Message ('Een rapport is ofwel een inventaris, ofwel een netwerkscan. {0} op {1} wordt overgeslagen.' -f
+                $InputObject.Subject, $InputObject.ComputerName) -Category InvalidArgument -TargetObject $InputObject
             return
         }
         if (-not $InputObject.PSObject.Properties['Status']) {
@@ -108,15 +131,46 @@ function Export-CPReport {
             return
         }
 
-        $sorted = @($items | Sort-Object -Property DaysRemaining, ComputerName, Subject)
         $timestamp = Get-Date
-        $baseName = 'certpilot-rapport-{0}' -f $timestamp.ToString('yyyy-MM-dd-HHmmss')
+        if ($isScan) {
+            # Eindpunten zonder certificaat hebben geen DaysRemaining: die onderaan.
+            $daysOrLast = { if ($null -eq $_.DaysRemaining) { [int]::MaxValue } else { $_.DaysRemaining } }
+            $sorted = @($items | Sort-Object -Property $daysOrLast, ComputerName, Port)
+            $baseName = 'certpilot-scan-{0}' -f $timestamp.ToString('yyyy-MM-dd-HHmmss')
+            $title = 'CertPilot - netwerkscan'
+            $noun = 'eindpunt(en)'
+        }
+        else {
+            $sorted = @($items | Sort-Object -Property DaysRemaining, ComputerName, Subject)
+            $baseName = 'certpilot-rapport-{0}' -f $timestamp.ToString('yyyy-MM-dd-HHmmss')
+            $title = 'CertPilot - certificaatrapport'
+            $noun = 'certificaten'
+        }
         $csvPath = Join-Path -Path $directory -ChildPath "$baseName.csv"
         $htmlPath = Join-Path -Path $directory -ChildPath "$baseName.html"
 
         # Sites en DnsNames zijn lijsten. In een CSV of HTML-tabel zou dat
         # System.String[] worden, dus voegen we ze samen tot een tekst.
-        $csvRows = foreach ($item in $sorted) {
+        $csvRows = if ($isScan) {
+            foreach ($item in $sorted) {
+                [PSCustomObject]@{
+                    ComputerName    = $item.ComputerName
+                    Address         = $item.Address
+                    Port            = $item.Port
+                    Subject         = $item.Subject
+                    NotAfter        = if ($item.NotAfter) { $item.NotAfter.ToString('yyyy-MM-dd HH:mm:ss') } else { $null }
+                    DaysRemaining   = $item.DaysRemaining
+                    Status          = $item.Status
+                    InConfiguration = $item.InConfiguration
+                    SelfSigned      = $item.SelfSigned
+                    Thumbprint      = $item.Thumbprint
+                    DnsNames        = @($item.DnsNames) -join ', '
+                    Issuer          = $item.Issuer
+                    Problem         = $item.Problem
+                }
+            }
+        }
+        else { foreach ($item in $sorted) {
             [PSCustomObject]@{
                 ComputerName  = $item.ComputerName
                 Subject       = $item.Subject
@@ -128,28 +182,49 @@ function Export-CPReport {
                 DnsNames      = @($item.DnsNames) -join ', '
                 Issuer        = $item.Issuer
             }
-        }
+        } }
 
-        $htmlRows = foreach ($item in $sorted) {
-            $sites = @($item.Sites) -join ', '
-            [PSCustomObject][ordered]@{
-                'Server'          = $item.ComputerName
-                'Certificaat'     = $item.Subject
-                'Sites'           = if ($sites) { $sites } else { '(geen)' }
-                'Vervaldatum'     = $item.NotAfter.ToString('yyyy-MM-dd')
-                'Dagen resterend' = $item.DaysRemaining
-                'Status'          = $item.Status
+        # Status moet de laatste kolom blijven: de kleur wordt op die cel gezocht.
+        $htmlRows = if ($isScan) {
+            foreach ($item in $sorted) {
+                [PSCustomObject][ordered]@{
+                    'Server'          = $item.ComputerName
+                    'Adres'           = $item.Address
+                    'Poort'           = $item.Port
+                    'Certificaat'     = if ($item.Subject) { $item.Subject } else { '(geen)' }
+                    'Vervaldatum'     = if ($item.NotAfter) { $item.NotAfter.ToString('yyyy-MM-dd') } else { '' }
+                    'Dagen resterend' = $item.DaysRemaining
+                    'In configuratie' = if ($null -eq $item.InConfiguration) { '' } elseif ($item.InConfiguration) { 'ja' } else { 'nee' }
+                    'Status'          = $item.Status
+                }
+            }
+        }
+        else {
+            foreach ($item in $sorted) {
+                $sites = @($item.Sites) -join ', '
+                [PSCustomObject][ordered]@{
+                    'Server'          = $item.ComputerName
+                    'Certificaat'     = $item.Subject
+                    'Sites'           = if ($sites) { $sites } else { '(geen)' }
+                    'Vervaldatum'     = $item.NotAfter.ToString('yyyy-MM-dd')
+                    'Dagen resterend' = $item.DaysRemaining
+                    'Status'          = $item.Status
+                }
             }
         }
 
-        $counts = foreach ($status in 'Vervallen', 'Kritiek', 'Waarschuwing', 'OK') {
-            $number = @($sorted | Where-Object Status -eq $status).Count
-            '<span class="badge status-{0}">{1} {0}</span>' -f $status, $number
+        $counts = @(foreach ($status in 'Vervallen', 'Kritiek', 'Waarschuwing', 'OK') {
+                $number = @($sorted | Where-Object Status -eq $status).Count
+                '<span class="badge status-{0}">{1} {0}</span>' -f $status, $number
+            })
+        $withoutCertificate = @($sorted | Where-Object { $_.Status -in 'Geen TLS', 'Geen verbinding' }).Count
+        if ($withoutCertificate -gt 0) {
+            $counts += '<span class="badge">{0} zonder certificaat</span>' -f $withoutCertificate
         }
 
         $head = @'
 <meta charset="utf-8">
-<title>CertPilot - certificaatrapport</title>
+<title>{0}</title>
 <style>
   body { font-family: "Segoe UI", Arial, sans-serif; margin: 2em; color: #222; }
   h1 { font-size: 1.5em; margin-bottom: 0.2em; }
@@ -165,8 +240,9 @@ function Export-CPReport {
   .status-OK { background: #d3f9d8; color: #1b5e20; }
 </style>
 '@
-        $preContent = '<h1>CertPilot - certificaatrapport</h1><p class="summary">Gemaakt op {0}: {1} certificaten. {2}</p>' -f `
-            $timestamp.ToString('yyyy-MM-dd HH:mm'), $sorted.Count, ($counts -join ' ')
+        $head = $head.Replace('<title>{0}</title>', ('<title>{0}</title>' -f $title))
+        $preContent = '<h1>{0}</h1><p class="summary">Gemaakt op {1}: {2} {3}. {4}</p>' -f `
+            $title, $timestamp.ToString('yyyy-MM-dd HH:mm'), $sorted.Count, $noun, ($counts -join ' ')
 
         # ConvertTo-Html zet elke rij op een eigen regel, met Status als laatste cel.
         # Die rij krijgt een klasse, zodat de CSS ze kan kleuren.
@@ -183,7 +259,7 @@ function Export-CPReport {
 
         if ($PSCmdlet.ShouldProcess($csvPath, 'CSV-rapport schrijven')) {
             $csvRows | Export-Csv -LiteralPath $csvPath -Delimiter $Delimiter -NoTypeInformation -Encoding utf8BOM -ErrorAction Stop -WhatIf:$false -Confirm:$false
-            Write-CPLog -Level Info -Message ('CSV-rapport geschreven: {0} ({1} certificaten)' -f $csvPath, $sorted.Count)
+            Write-CPLog -Level Info -Message ('CSV-rapport geschreven: {0} ({1} {2})' -f $csvPath, $sorted.Count, $noun)
             Get-Item -LiteralPath $csvPath
         }
 

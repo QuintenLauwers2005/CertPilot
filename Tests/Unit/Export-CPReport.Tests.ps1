@@ -17,6 +17,34 @@ BeforeAll {
         }
     }
 
+    function New-ScanItem {
+        param([string]$Computer, [int]$Port = 443, $DaysRemaining, [string]$Status, $InConfiguration = $true, [string]$Problem)
+        $hasCertificate = $null -ne $DaysRemaining
+        [PSCustomObject]@{
+            PSTypeName      = 'CertPilot.TlsEndpoint'
+            ComputerName    = $Computer
+            Address         = '192.168.56.20'
+            Port            = $Port
+            Subject         = if ($hasCertificate) { "CN=$Computer" } else { $null }
+            DnsNames        = if ($hasCertificate) { [string[]]@($Computer) } else { [string[]]@() }
+            Issuer          = if ($hasCertificate) { 'CN=Lab CA' } else { $null }
+            SelfSigned      = if ($hasCertificate) { $false } else { $null }
+            Thumbprint      = if ($hasCertificate) { 'C' * 40 } else { $null }
+            NotAfter        = if ($hasCertificate) { [datetime]'2026-11-08 12:00' + [timespan]::FromDays($DaysRemaining) } else { $null }
+            DaysRemaining   = $DaysRemaining
+            Status          = $Status
+            Protocol        = if ($hasCertificate) { 'Tls13' } else { $null }
+            Problem         = $Problem
+            InConfiguration = $InConfiguration
+        }
+    }
+
+    function Get-ScanItems {
+        New-ScanItem -Computer 'ok-01.certpilot.local' -DaysRemaining 40 -Status 'OK'
+        New-ScanItem -Computer 'web1.certpilot.local' -Status 'Geen TLS' -Problem 'Geen TLS: reset'
+        New-ScanItem -Computer 'kritiek-01.certpilot.local' -DaysRemaining 2 -Status 'Kritiek' -InConfiguration $false
+    }
+
     function Get-TestItems {
         New-ReportItem -DaysRemaining 100 -Status 'OK' -Sites 'ok-01' -Subject 'CN=ok-01'
         New-ReportItem -DaysRemaining -5 -Status 'Vervallen' -Sites 'vervallen-01', 'extra' -Subject 'CN=vervallen-01'
@@ -101,6 +129,56 @@ Describe 'Export-CPReport' {
             Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -like 'CSV-rapport geschreven: *4 certificaten*' }
             Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -like 'HTML-rapport geschreven: *' }
         }
+    }
+
+    It 'noemt een gewoon rapport certificaatrapport' {
+        $files = @(Get-TestItems | Export-CPReport -Path $target)
+        $files.Name | ForEach-Object { $_ | Should -BeLike 'certpilot-rapport-*' }
+        Get-Content -LiteralPath ($files | Where-Object Extension -eq '.html').FullName -Raw | Should -Match '<title>CertPilot - certificaatrapport</title>'
+    }
+
+    Context 'een rapport van een netwerkscan' {
+        BeforeEach {
+            $script:files = @(Get-ScanItems | Export-CPReport -Path $target)
+            $script:csv = @(Import-Csv -LiteralPath ($files | Where-Object Extension -eq '.csv').FullName)
+            $script:html = Get-Content -LiteralPath ($files | Where-Object Extension -eq '.html').FullName -Raw
+        }
+
+        It 'heet certpilot-scan, met een eigen titel' {
+            $files | Should -HaveCount 2
+            $files.Name | ForEach-Object { $_ | Should -BeLike 'certpilot-scan-*' }
+            $html | Should -Match '<title>CertPilot - netwerkscan</title>'
+            $html | Should -Match '3 eindpunt\(en\)'
+        }
+
+        It 'zet adres, poort en InConfiguration in de CSV, en eindpunten zonder certificaat onderaan' {
+            $csv.ComputerName | Should -Be @('kritiek-01.certpilot.local', 'ok-01.certpilot.local', 'web1.certpilot.local')
+            $csv[0].Address | Should -Be '192.168.56.20'
+            $csv[0].Port | Should -Be '443'
+            $csv[0].InConfiguration | Should -Be 'False'
+            $csv[2].Status | Should -Be 'Geen TLS'
+            $csv[2].NotAfter | Should -BeNullOrEmpty
+            $csv[2].Problem | Should -Be 'Geen TLS: reset'
+        }
+
+        It 'toont in de HTML of de server in de configuratie staat, met de status als laatste kolom' {
+            $html | Should -Match '<th>In configuratie</th><th>Status</th>'
+            $html | Should -Match '<tr class="status-Kritiek"><td>kritiek-01\.certpilot\.local</td>.*<td>nee</td><td class="status">Kritiek</td></tr>'
+            $html | Should -Match '<td>web1\.certpilot\.local</td><td>192\.168\.56\.20</td><td>443</td><td>\(geen\)</td>'
+        }
+
+        It 'telt de eindpunten zonder certificaat in de samenvatting' {
+            $html | Should -Match '1 zonder certificaat'
+            $html | Should -Match '1 Kritiek'
+        }
+    }
+
+    It 'weigert een inventaris en een scan samen, en houdt het soort van het eerste object' {
+        $files = @(@((Get-ScanItems), (Get-TestItems)) | ForEach-Object { $_ } |
+                Export-CPReport -Path $target -ErrorAction SilentlyContinue -ErrorVariable mixErrors)
+        $files.Name | ForEach-Object { $_ | Should -BeLike 'certpilot-scan-*' }
+        $mixErrors | Should -HaveCount 4
+        "$($mixErrors[0])" | Should -BeLike 'Een rapport is ofwel een inventaris, ofwel een netwerkscan.*'
     }
 
     It 'gebruikt het opgegeven scheidingsteken in de CSV' {
