@@ -1284,3 +1284,35 @@ In deze update is de AD CS-provider toegevoegd via Providers/Adcs.ps1 (Request-C
   - **In de tests las .NET de CSR niet:** de provider gebruikt de kop `NEW CERTIFICATE REQUEST`, zoals certreq; .NET kent alleen `CERTIFICATE REQUEST`. De nagebootste CA past de kop nu aan; de provider bleef zoals in de geslaagde labotest van stap 1.
   - **Een patroon in de configuratiecontrole was kapot** (`^[^\]+...`): bij het aanpassen van het bestand ging een backslash verloren. Gevonden door de tests.
 - **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`certreq`), Claude Code.
+
+**Stap 3: de volledige keten met AD CS**
+
+- **Datum:** 16 november 2026
+
+De labtest van de automatische vernieuwing via de geplande taak met Provider = Adcs is geslaagd: na een schone lab-reset met Initialize-CPLab.ps1 -Reset toonde de inventaris 3 Vervallen en 3 Kritieke certificaten, waarna de taak alle 6 via AD CS aanvroeg, installeerde en omzette zonder fouten (samenvatting “6 te vernieuwen, 6 geinstalleerd, 0 mislukt”, Teams-melding “6 certificaat/certificaten vernieuwd”). Na afloop hebben de sites CertPilot-Lab-AD-CA als uitgever, ca. 729 dagen geldigheid en status OK; waarschuwing-01 (7 dagen) bleef terecht onaangeroerd. AD CS bleek beduidend sneller dan ACME (ca. 1 seconde per aanvraag, zonder DNS-challenge) en levert een keten met alleen de root.
+
+| Controle | Resultaat |
+|----------|-----------|
+| Blok `Adcs` in `CertPilot.psd1` | `CertificationAuthority` `DC1.certpilot.local\CertPilot-Lab-AD-CA`, `Server` `192.168.56.10` |
+| Deel A: `waarschuwing-02` (10 dagen, `Waarschuwing`), `Invoke-CPCertificateRenewal -Provider Adcs` | `Aangevraagd`, `21AC11469DA6CAD59591481B4593BB7F0C89ECF8`, geldig tot 15/11/2028 |
+| Deel A: `Install-CPCertificate -RemoveOldCertificate` | `Geinstalleerd`, binding `waarschuwing-02 (*:443:waarschuwing-02.certpilot.local)` omgezet, oud certificaat `81DE4A5E...` verwijderd |
+| Deel A: `Find-CPTlsEndpoint -ComputerName waarschuwing-02.certpilot.local` | `21AC1146...`, uitgegeven door `CN=CertPilot-Lab-AD-CA`, 729 dagen, `OK` |
+| `Initialize-CPLab.ps1 -Reset` op WEB1, na de correctie | 15 sites aangemaakt, 0 mislukt; het AD CS-certificaat van `waarschuwing-02` verwijderd |
+| Inventaris voor de taak | 3 `Vervallen` (-91, -31, -6 dagen), 3 `Kritiek` (1, 3, 5 dagen) |
+| Geplande taak met `Provider = 'Adcs'` | 6 AD CS-aanvragen (de laatste drie tussen 23:43:04 en 23:43:06), "6 Aangevraagd" om 23:43:07; 6 keer "geimporteerd, met 0 tussenliggende CA" en "1 binding(s) omgezet, oud certificaat verwijderd"; "6 te vernieuwen, 6 geinstalleerd, 0 mislukt"; Teams "6 certificaat/certificaten vernieuwd" |
+| Inventaris na de taak | 6 sites met `CertPilot-Lab-AD-CA`, 729 dagen, `OK`; `waarschuwing-01` 7 dagen `Waarschuwing`, RDP ongewijzigd |
+
+- **Designkeuzes:**
+  - **Geen nieuwe code voor de keten.** `Install-CPCertificate`, de target IIS en de geplande taak werkten ongewijzigd met een certificaat van AD CS. De afspraak voor providers werkt dus: alleen `Providers\Adcs.ps1` en de keuze in de configuratie kwamen erbij.
+  - **De provider kies je in de configuratie, niet in de taak.** De taak en het menu lezen `Provider` uit `CertPilot.psd1`; om terug te gaan naar step-ca volstaat het die regel weg te halen.
+  - **`Initialize-CPLab.ps1 -Reset` verwijdert nu ook de certificaten van `CertPilot-Lab-AD-CA`** voor de testsites, zodat een reset weer van dezelfde beginsituatie vertrekt.
+- **Vaststellingen:**
+  - **Een AD CS-aanvraag duurt ongeveer een seconde,** tegenover ongeveer 15 seconden per certificaat met DNS-01: er moet geen TXT-record zichtbaar worden en de CA hoeft niets te controleren.
+  - **De keten van AD CS is alleen de root:** "met 0 tussenliggende CA". De servers vertrouwen de root via Active Directory.
+  - **Certificaten van 2 jaar** (sjabloon `WebServer`): na het vernieuwen 729 dagen. Met drempels van 7 en 16 dagen vernieuwt CertPilot ze pas na bijna twee jaar.
+  - **Een site met precies 7 dagen is `Waarschuwing`, niet `Kritiek`,** en de taak vernieuwt alleen `Kritiek` en `Vervallen`.
+- **Wat misliep:**
+  - **Ik had het blok `Adcs` nog niet opgeslagen** toen ik deel A de eerste keer uitvoerde: "Er ontbreken instellingen om te vernieuwen met Adcs". Een variabele uit een eerdere test toonde daarna nog een oud resultaat (de mislukte ACME-aanvraag voor WEB1).
+  - **Ik startte de taak voor de lab-reset:** "0 te vernieuwen".
+  - **`Initialize-CPLab.ps1 -Reset` herkende alleen certificaten van `CertPilot-Lab-CA`.** Het AD CS-certificaat van `waarschuwing-02` zou zonder binding blijven staan. Gevonden voor de reset, en verbeterd.
+- **Bron:** Mijn eigen testuitvoer, logbestand van CertPilot, Claude Code.
