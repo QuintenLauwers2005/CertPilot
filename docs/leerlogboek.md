@@ -1253,3 +1253,34 @@ De lab-CA op DC1 werkt na Initialize-CPLabAdcs.ps1 (met wachtlus voor gereedheid
   - **Ik voerde commando's uit op DC1 en WEB1 die op mijn pc hoorden.** `$cred` en de sessie bestaan alleen op mijn pc.
   - **Het eerste testcommando van Claude Code had geen controle voor een mislukte aanvraag.** De variabele met het certificaat was leeg, waardoor `Remove-Item` vroeg om de hele store `LocalMachine\My` op DC1 te verwijderen. Ik bevestigde met `y`. Windows weigerde ("built-in system store"), en daarna werd nagekeken dat het certificaat van de CA en dat van DC1 er nog stonden.
 - **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`Install-AdcsCertificationAuthority`, `certreq`, `Get-Certificate`), Claude Code.
+
+**Stap 2: de provider Adcs.ps1**
+
+- **Datum:** 16 november 2026
+
+In deze update is de AD CS-provider toegevoegd via Providers/Adcs.ps1 (Request-CPAdcsCertificate maakt lokaal sleutel en CSR met SAN, dient in via certreq -submit op de CA-server, controleert de sleutelmatch en levert een PFX met keten). De configuratie ondersteunt nu Provider (Acme/Adcs) met een Adcs-blok, Invoke-CPCertificateRenewal volgt die instelling, en README/example zijn bijgewerkt. Er zijn 28 nieuwe tests (waaronder 10 voor de provider met nagebootste certreq). De labtest van stap 2 bevestigt dat de provider alleen (zonder installatie) correct werkt: een certificaat met meerdere namen wordt uitgegeven, de PFX bevat de private key plus root, en een ongeldig sjabloon geeft een duidelijke fout.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Request-CPAdcsCertificate -DnsName 'adcs-test3.certpilot.local', 'www-adcs.certpilot.local' -Server 192.168.56.10` | `Provider` `Adcs`, `CN=adcs-test3.certpilot.local`, beide namen, 16/11/2026 tot 15/11/2028, thumbprint `753F5D5171A9234C12653F86A844CD6E6FB4E003`; PFX in `%LOCALAPPDATA%\CertPilot\Adcs\adcs-test3.certpilot.local\` |
+| Inhoud van het PFX-bestand, geopend met het wachtwoord | Het certificaat met sleutel (`HasPrivateKey` True) en de root `F147F5DF...` zonder sleutel |
+| `-Template 'BestaatNiet'` | "AD CS-aanvraag voor adcs-fout.certpilot.local mislukt: certreq gaf geen certificaat (exit code -2146875392)", met "Denied by Policy Module" en `CERTSRV_E_UNSUPPORTED_CERT_TYPE`; RequestId 5 |
+| Unit-tests | 505 geslaagd, 0 mislukt, codedekking 95,8%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **Hetzelfde contract als Acme.ps1:** een `CertPilot.IssuedCertificate` met `PfxPath` en `PfxPassword`. `Install-CPCertificate`, de targets, het menu en de geplande taak veranderden niet.
+  - **De sleutel ontstaat op de beheer-pc,** met .NET, en verlaat die alleen in het PFX-bestand. Op de CA-server komt alleen de CSR, in een tijdelijke map die altijd weer verwijderd wordt.
+  - **Controle of het certificaat bij de sleutel past** (`CopyWithPrivateKey`), voor er een PFX-bestand gemaakt wordt.
+  - **Een aanvraag die op goedkeuring wacht, geeft een fout met het aanvraagnummer,** en geen half resultaat. Een volgende uitvoering vraagt opnieuw aan.
+  - **Het PFX-bestand komt in `%LOCALAPPDATA%\CertPilot\Adcs`,** in het profiel van de gebruiker, zoals Posh-ACME zijn bestanden bewaart, met een willekeurig wachtwoord.
+  - **`Provider` in de configuratie, met `-Provider` als voorrang.** Zonder keuze blijft het `Acme`, zodat een bestaande configuratie hetzelfde werkt. Sjabloon en server uit de configuratie gelden alleen voor de CA uit de configuratie.
+  - **Met Adcs controleert CertPilot de zone niet:** er is geen challenge; de CA kijkt alleen naar het recht Enroll.
+  - **Tests met een nagebootste `certreq.exe`:** een PowerShell-functie met die naam gaat voor het programma, zodat het echte scriptblok van de provider draait, met een test-CA die de CSR tekent.
+- **Vaststellingen:**
+  - **De CA nummert elke aanvraag, ook een geweigerde:** request 3 was de test van stap 1, request 4 het certificaat met twee namen, request 5 de weigering.
+  - **De foutmelding van certreq herhaalt de reden drie keer.** Ze is lang in het log en in een Teams-melding.
+  - **Het PFX-bestand bevat ook de root,** maar `Install-CPCertificate` importeert alleen tussenliggende CA's. Bij AD CS krijgen de servers de root via Active Directory.
+- **Wat misliep:**
+  - **In de tests las .NET de CSR niet:** de provider gebruikt de kop `NEW CERTIFICATE REQUEST`, zoals certreq; .NET kent alleen `CERTIFICATE REQUEST`. De nagebootste CA past de kop nu aan; de provider bleef zoals in de geslaagde labotest van stap 1.
+  - **Een patroon in de configuratiecontrole was kapot** (`^[^\]+...`): bij het aanpassen van het bestand ging een backslash verloren. Gevonden door de tests.
+- **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`certreq`), Claude Code.
