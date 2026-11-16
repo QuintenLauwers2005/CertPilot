@@ -228,6 +228,39 @@ Describe 'Start-CPInteractive' {
             }
         }
 
+        Context 'keuze 6: dashboard' {
+            BeforeEach {
+                Mock Export-CPDashboard -ModuleName CertPilot { end { [System.IO.FileInfo]'C:\rapporten\certpilot-dashboard.html' } }
+                Mock Find-CPTlsEndpoint -ModuleName CertPilot { [PSCustomObject]@{ PSTypeName = 'CertPilot.TlsEndpoint'; ComputerName = 'nas.local' } }
+            }
+
+            It 'maakt het dashboard van de inventaris en opent het, zonder scan zonder blok Discovery' {
+                Set-Answers '6', '0'
+                Start-CPInteractive -Credential $adminCredential -ConfigurationPath 'C:\test.psd1'
+                Should -Invoke Export-CPDashboard -ModuleName CertPilot -Times 1 -ParameterFilter {
+                    $ConfigurationPath -eq 'C:\test.psd1' -and -not $PesterBoundParameters.ContainsKey('Scan')
+                }
+                Should -Invoke Find-CPTlsEndpoint -ModuleName CertPilot -Times 0
+                Should -Invoke Invoke-Item -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'C:\rapporten\certpilot-dashboard.html' }
+            }
+
+            It 'scant eerst met een blok Discovery' {
+                Mock Import-CPConfiguration -ModuleName CertPilot {
+                    [PSCustomObject]@{ Servers = [string[]]@('WEB1'); ReportPath = 'C:\rapporten'; Discovery = [PSCustomObject]@{ ZoneName = 'certpilot.local'; DnsServer = 'dc1' } }
+                }
+                Set-Answers '6', '0'
+                Start-CPInteractive -Credential $adminCredential
+                Should -Invoke Find-CPTlsEndpoint -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\admin' }
+                Should -Invoke Export-CPDashboard -ModuleName CertPilot -Times 1 -ParameterFilter { $Scan[0].ComputerName -eq 'nas.local' }
+            }
+
+            It 'gebruikt de bewaarde inventaris van keuze 1' {
+                Set-Answers '1', '6', '0'
+                Start-CPInteractive -Credential $adminCredential
+                Should -Invoke Get-CPCertificateInventory -ModuleName CertPilot -Times 1 -Exactly
+            }
+        }
+
         It 'meldt een onbekende keuze en toont het menu opnieuw' {
             Set-Answers '9', '0'
             Start-CPInteractive -Credential $adminCredential

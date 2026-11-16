@@ -28,6 +28,7 @@ Get-CPCertificateInventory    certificaten en IIS-sites ophalen, alle servers te
 Test-CPCertificateExpiry      status geven: OK, Waarschuwing, Kritiek of Vervallen
         |
         +--> Export-CPReport             rapport in CSV en HTML
+        +--> Export-CPDashboard          dashboard in HTML, met trend en laatste uitvoeringen
         |
 Invoke-CPCertificateRenewal   nieuw certificaat aanvragen via ACME (DNS-01)
         |
@@ -114,6 +115,8 @@ CertPilot
   2. Rapport maken (CSV en HTML)
   3. Certificaten vernieuwen
   4. Logbestand van vandaag tonen
+  5. Netwerk scannen
+  6. Dashboard openen
   0. Afsluiten
 Keuze:
 ```
@@ -133,6 +136,9 @@ $status | Group-Object Status -NoElement
 # Rapport
 $status | Export-CPReport -Delimiter ';' | Invoke-Item
 
+# Dashboard, met de certificaten uit een netwerkscan die CertPilot niet beheert
+$status | Export-CPDashboard -Scan (Find-CPTlsEndpoint -Credential $cred) | Invoke-Item
+
 # Eerst kijken wat er zou gebeuren
 $status | Invoke-CPCertificateRenewal -Credential $cred -WhatIf
 
@@ -151,6 +157,7 @@ $status | Where-Object Status -in 'Kritiek', 'Vervallen' |
 | `Get-CPCertificateInventory` | Haalt de certificaten uit `LocalMachine\My` en de IIS-bindings op, op alle servers tegelijk, en koppelt ze op thumbprint |
 | `Test-CPCertificateExpiry` | Geeft elk certificaat een `Status` met de drempels uit de configuratie of uit de parameters |
 | `Export-CPReport` | Schrijft een CSV en een HTML-rapport, de meest dringende certificaten bovenaan, met een kleur per status |
+| `Export-CPDashboard` | Schrijft `certpilot-dashboard.html`: tegels per status, een tijdlijn, een trend uit de rapporten, de laatste automatische vernieuwingen en een tabel om te sorteren en te filteren. Zonder externe bestanden. De geplande taak werkt het bij na elke uitvoering. |
 | `Invoke-CPCertificateRenewal` | Vraagt een nieuw certificaat aan voor elk certificaat met status Waarschuwing, Kritiek of Vervallen |
 | `Install-CPCertificate` | Importeert het nieuwe certificaat, zet de bindings om, controleert met TLS en zet terug bij een probleem |
 | `Start-CPInteractive` | Het menu |

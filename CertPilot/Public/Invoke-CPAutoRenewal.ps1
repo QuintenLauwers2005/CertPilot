@@ -12,8 +12,10 @@ function Invoke-CPAutoRenewal {
           3. de certificaten met een status uit -Status aanvragen en installeren;
           4. een rapport maken (na een vernieuwing met een nieuwe inventaris);
           5. een samenvatting teruggeven en loggen;
-          6. met het blok Notification in de configuratie: een melding in Teams.
-             Een mislukte melding stopt de vernieuwing nooit.
+          6. het dashboard bijwerken (Export-CPDashboard), met deze uitvoering erin;
+             met het blok Discovery in de configuratie ook met een netwerkscan;
+          7. met het blok Notification in de configuratie: een melding in Teams.
+             Een mislukt dashboard of een mislukte melding stopt de vernieuwing nooit.
 
         Mislukt een certificaat, dan gaan de andere door, en is Success $false. Een
         fout bij het account of de configuratie stopt alles, voor er iets verandert.
@@ -79,7 +81,8 @@ function Invoke-CPAutoRenewal {
             $importParameters.Path = $ConfigurationPath
         }
         # Eerst de configuratie, zodat ook een fout met het account een melding kan geven.
-        $notification = (Import-CPConfiguration @importParameters).Notification
+        $configuration = Import-CPConfiguration @importParameters
+        $notification = $configuration.Notification
 
         if (-not (Test-Path -LiteralPath $AccountFile -PathType Leaf)) {
             throw ('Accountbestand niet gevonden: {0}. Maak het aan met Get-Credential | Export-Clixml.' -f $AccountFile)
@@ -139,6 +142,7 @@ function Invoke-CPAutoRenewal {
         Simulated    = $wasSimulated
         Report       = $(if ($report) { $report.FullName })
         Success      = $failedCount -eq 0
+        Dashboard    = $null
         Notified     = $null
     }
 
@@ -146,7 +150,31 @@ function Invoke-CPAutoRenewal {
     Write-CPLog -Level $level -Message ('Automatische vernieuwing klaar: {0} certificaten, {1} te vernieuwen, {2} geinstalleerd, {3} mislukt{4}' -f `
             $result.Certificates, $result.ToRenew, $result.Installed, $result.Failed, $(if ($wasSimulated) { ' (gesimuleerd)' }))
 
-    # 5. Melding in Teams, als dat ingesteld is. Niet bij -WhatIf: dan is er niets gebeurd.
+    # 6. Het dashboard, na de samenvatting in het log, zodat deze uitvoering erin
+    # staat. Een fout hier maakt de vernieuwing niet mislukt: ze wordt gelogd.
+    if ($reportInput.Count -gt 0) {
+        $dashboardParameters = @{}
+        if ($configuration.Discovery) {
+            try {
+                $dashboardParameters.Scan = @(Find-CPTlsEndpoint -Credential $credential @configurationParameters)
+            }
+            catch {
+                Write-CPLog -Level Warning -Message ('Netwerkscan voor het dashboard mislukt: {0}' -f $_.Exception.Message)
+            }
+        }
+        try {
+            $dashboard = $reportInput | Export-CPDashboard @configurationParameters @dashboardParameters | Select-Object -Last 1
+            if ($dashboard) {
+                $result.Dashboard = $dashboard.FullName
+            }
+        }
+        catch {
+            Write-CPLog -Level Warning -Message ('Dashboard kon niet bijgewerkt worden: {0}' -f $_.Exception.Message)
+            Write-Warning ('Dashboard kon niet bijgewerkt worden: {0}' -f $_.Exception.Message)
+        }
+    }
+
+    # 7. Melding in Teams, als dat ingesteld is. Niet bij -WhatIf: dan is er niets gebeurd.
     if ($notification -and -not $WhatIfPreference) {
         $send = switch ($notification.When) {
             'Always' { $true }
@@ -175,7 +203,7 @@ function Invoke-CPAutoRenewal {
                 'Geinstalleerd' = $result.Installed
                 'Mislukt'       = $result.Failed
             }
-            $footer = if ($result.Report) { 'Rapport: ' + $result.Report } else { $null }
+            $footer = if ($result.Dashboard) { 'Dashboard: ' + $result.Dashboard } elseif ($result.Report) { 'Rapport: ' + $result.Report } else { $null }
             $result.Notified = Send-CPTeamsNotification -WebhookFile $notification.TeamsWebhookFile -Title $title -Style $style `
                 -Fact $facts -Detail $failures -Footer $footer
         }

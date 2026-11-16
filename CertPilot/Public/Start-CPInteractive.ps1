@@ -15,6 +15,8 @@ function Start-CPInteractive {
           4. De laatste regels van het logbestand van vandaag tonen
           5. Het netwerk scannen (Find-CPTlsEndpoint) met het blok Discovery uit de
              configuratie, en eventueel een rapport maken
+          6. Het dashboard bijwerken (Export-CPDashboard) en openen; met het blok
+             Discovery ook met een netwerkscan
           0. Afsluiten
 
         De servers, drempels en mappen komen uit de configuratie. Het account wordt
@@ -118,6 +120,7 @@ function Start-CPInteractive {
         Write-Host '  3. Certificaten vernieuwen'
         Write-Host '  4. Logbestand van vandaag tonen'
         Write-Host '  5. Netwerk scannen'
+        Write-Host '  6. Dashboard openen'
         Write-Host '  0. Afsluiten'
         $choice = Read-Host 'Keuze'
 
@@ -220,12 +223,30 @@ function Start-CPInteractive {
                         & $writeReport $scan
                     }
                 }
+                '6' {
+                    if (-not $status) {
+                        $status = & $getStatus
+                    }
+                    if ($status.Count -eq 0) {
+                        break
+                    }
+                    $dashboardParameters = @{}
+                    if ($configuration.Discovery) {
+                        Write-Host 'Netwerk scannen voor het dashboard ...'
+                        $dashboardParameters.Scan = @(Find-CPTlsEndpoint -Credential $Credential @configurationParameters)
+                    }
+                    $dashboard = $status | Export-CPDashboard @configurationParameters @dashboardParameters | Select-Object -Last 1
+                    if ($dashboard) {
+                        Write-Host ('Geschreven: {0}' -f $dashboard.FullName)
+                        Invoke-Item -LiteralPath $dashboard.FullName
+                    }
+                }
                 '0' {
                     Write-CPLog -Message 'Menu gesloten'
                     return
                 }
                 default {
-                    Write-Host ('Onbekende keuze: {0}. Kies 0, 1, 2, 3, 4 of 5.' -f $choice) -ForegroundColor Yellow
+                    Write-Host ('Onbekende keuze: {0}. Kies 0, 1, 2, 3, 4, 5 of 6.' -f $choice) -ForegroundColor Yellow
                 }
             }
         }

@@ -29,8 +29,12 @@ Describe 'Invoke-CPAutoRenewal' {
         )
 
         $script:notification = $null
-        Mock Write-CPLog -ModuleName CertPilot { }
-        Mock Import-CPConfiguration -ModuleName CertPilot { [PSCustomObject]@{ Notification = $script:notification } }
+        $script:discovery = $null
+        $script:steps = New-Object System.Collections.Generic.List[string]
+        Mock Write-CPLog -ModuleName CertPilot { if ($Message -like 'Automatische vernieuwing klaar*') { $script:steps.Add('samenvatting') } }
+        Mock Import-CPConfiguration -ModuleName CertPilot { [PSCustomObject]@{ Notification = $script:notification; Discovery = $script:discovery } }
+        Mock Export-CPDashboard -ModuleName CertPilot { end { $script:steps.Add('dashboard'); [System.IO.FileInfo]'C:\rapporten\certpilot-dashboard.html' } }
+        Mock Find-CPTlsEndpoint -ModuleName CertPilot { [PSCustomObject]@{ PSTypeName = 'CertPilot.TlsEndpoint'; ComputerName = 'nas.local'; Thumbprint = 'B' * 40 } }
         Mock Send-CPTeamsNotification -ModuleName CertPilot { $true }
         Mock Get-CPCertificateInventory -ModuleName CertPilot { $script:inventoryCalls++; $script:status }
         Mock Test-CPCertificateExpiry -ModuleName CertPilot { process { $InputObject } }
@@ -144,6 +148,52 @@ Describe 'Invoke-CPAutoRenewal' {
         }
     }
 
+    Context 'het dashboard' {
+        It 'werkt het dashboard bij na de samenvatting, met de nieuwe inventaris' {
+            $result = Invoke-CPAutoRenewal -AccountFile $accountFile -ConfigurationPath 'C:\test.psd1'
+            # Een mock draait per object uit de pipeline; de volgorde telt.
+            $script:steps[0] | Should -Be 'samenvatting'
+            $script:steps | Should -Contain 'dashboard'
+            Should -Invoke Export-CPDashboard -ModuleName CertPilot -Times 1 -ParameterFilter {
+                $ConfigurationPath -eq 'C:\test.psd1' -and -not $PesterBoundParameters.ContainsKey('Scan')
+            }
+            Should -Invoke Find-CPTlsEndpoint -ModuleName CertPilot -Times 0
+            $result.Dashboard | Should -Be 'C:\rapporten\certpilot-dashboard.html'
+        }
+
+        It 'scant met het blok Discovery, met het account, en geeft de scan door' {
+            $script:discovery = [PSCustomObject]@{ ZoneName = 'certpilot.local'; DnsServer = 'dc1' }
+            $null = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Find-CPTlsEndpoint -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'CERTPILOT\admin' }
+            Should -Invoke Export-CPDashboard -ModuleName CertPilot -Times 1 -ParameterFilter { $Scan.Count -eq 1 -and $Scan[0].ComputerName -eq 'nas.local' }
+        }
+
+        It 'maakt het dashboard zonder scan als de scan mislukt, en logt dat' {
+            $script:discovery = [PSCustomObject]@{ ZoneName = 'certpilot.local'; DnsServer = 'dc1' }
+            Mock Find-CPTlsEndpoint -ModuleName CertPilot { throw 'De zone kon niet gelezen worden' }
+            $result = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Export-CPDashboard -ModuleName CertPilot -Times 1 -ParameterFilter { -not $PesterBoundParameters.ContainsKey('Scan') }
+            Should -Invoke Export-CPDashboard -ModuleName CertPilot -Times 0 -ParameterFilter { $PesterBoundParameters.ContainsKey('Scan') }
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -eq 'Netwerkscan voor het dashboard mislukt: De zone kon niet gelezen worden' }
+            $result.Success | Should -BeTrue
+        }
+
+        It 'een mislukt dashboard verandert het resultaat van de vernieuwing niet' {
+            Mock Export-CPDashboard -ModuleName CertPilot { end { throw 'Toegang geweigerd' } }
+            $result = Invoke-CPAutoRenewal -AccountFile $accountFile -WarningAction SilentlyContinue
+            $result.Success | Should -BeTrue
+            $result.Installed | Should -Be 2
+            $result.Dashboard | Should -BeNullOrEmpty
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -eq 'Dashboard kon niet bijgewerkt worden: Toegang geweigerd' }
+        }
+
+        It 'maakt geen dashboard zonder certificaten' {
+            $script:status = @()
+            $null = Invoke-CPAutoRenewal -AccountFile $accountFile
+            Should -Invoke Export-CPDashboard -ModuleName CertPilot -Times 0
+        }
+    }
+
     Context 'meldingen in Teams' {
         BeforeEach {
             $script:notification = [PSCustomObject]@{ TeamsWebhookFile = 'C:\geheim\webhook.txt'; When = 'OnChange' }
@@ -162,7 +212,7 @@ Describe 'Invoke-CPAutoRenewal' {
                 $WebhookFile -eq 'C:\geheim\webhook.txt' -and $Style -eq 'Good' -and
                 $Title -eq 'CertPilot: 2 certificaat/certificaten vernieuwd' -and
                 $Fact['Certificaten'] -eq 4 -and $Fact['Geinstalleerd'] -eq 2 -and $Fact['Servers'] -eq 'WEB1' -and
-                $Footer -eq 'Rapport: C:\rapporten\r.html'
+                $Footer -eq 'Dashboard: C:\rapporten\certpilot-dashboard.html'
             }
             $result.Notified | Should -BeTrue
         }
