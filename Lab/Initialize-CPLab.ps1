@@ -25,8 +25,8 @@
 .PARAMETER Reset
     Verwijdert eerst de testsites, de certificaten waarvan de FriendlyName begint
     met CertPilot-Lab-, de certificaten die CertPilot voor de testsites bij de
-    labo-CA (CertPilot-Lab-CA) aanvroeg, en de sitemappen. Bouwt daarna alles
-    opnieuw op.
+    labo-CA's (CertPilot-Lab-CA van step-ca en CertPilot-Lab-AD-CA van AD CS)
+    aanvroeg, en de sitemappen. Bouwt daarna alles opnieuw op.
 
 .PARAMETER DomainSuffix
     Domein dat achter de sitenaam komt om de hostnaam te vormen.
@@ -152,14 +152,14 @@ if ($Reset) {
     }
 
     # De self-signed certificaten van dit script, en de certificaten die CertPilot
-    # voor dezelfde testsites bij de labo-CA aanvroeg. Zo vertrekt een demo na
+    # voor dezelfde testsites bij een van de labo-CA's aanvroeg. Zo vertrekt een demo na
     # -Reset altijd van dezelfde beginsituatie.
     $labSubjects = @($sites | ForEach-Object { 'CN={0}.{1}' -f $_.Name, $DomainSuffix })
     $labCertificates = @(
         Get-ChildItem -Path $certStorePath |
             Where-Object {
                 $_.FriendlyName -like ('{0}*' -f $friendlyNamePrefix) -or
-                ($_.Issuer -like '*CertPilot-Lab-CA*' -and $_.Subject -in $labSubjects)
+                (($_.Issuer -like '*CertPilot-Lab-CA*' -or $_.Issuer -like '*CertPilot-Lab-AD-CA*') -and $_.Subject -in $labSubjects)
             }
     )
     foreach ($certificate in $labCertificates) {
