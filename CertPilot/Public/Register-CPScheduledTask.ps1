@@ -8,15 +8,23 @@ function Register-CPScheduledTask {
         laadt deze module en voert Invoke-CPAutoRenewal uit met het opgegeven
         accountbestand. De opdracht staat leesbaar in Taakplanner.
 
+        pwsh.exe start zonder venster, via conhost.exe --headless. Een taak met een
+        venster wordt op Windows 11 in Windows Terminal geopend, en daar na enkele
+        seconden afgesloten (0xC000013A). Zonder venster hangt de taak niet af van de
+        standaardterminal, en verschijnt er ook niets op het scherm.
+
         De taak draait als de huidige gebruiker, alleen als die aangemeld is. Zo kan
         ze het accountbestand lezen, het Posh-ACME-account van die gebruiker gebruiken
         en de CA vertrouwen, zonder dat Windows een wachtwoord moet bewaren. Een gemiste
         uitvoering (pc uit) wordt ingehaald bij de volgende aanmelding.
 
-        Exit code van de taak, zichtbaar als "Laatste resultaat" in Taakplanner:
+        Exit code van pwsh.exe:
           0  alles gelukt
           1  minstens een certificaat mislukt
           2  gestopt, bijvoorbeeld door een ontbrekend accountbestand
+        conhost.exe geeft die code niet door: "Laatste resultaat" in Taakplanner is
+        altijd 0. Of de vernieuwing lukte, staat in het log, in het rapport en in de
+        Teams-melding.
 
     .PARAMETER AccountFile
         Een bestand met het account, gemaakt met Get-Credential | Export-Clixml door
@@ -116,8 +124,10 @@ function Register-CPScheduledTask {
     }
     $command = 'try {{ Import-Module {0} -ErrorAction Stop; $result = {1}; if (-not $result.Success) {{ exit 1 }} }} catch {{ exit 2 }}' -f (& $quote $manifest), $renewal
 
+    # Zonder venster: conhost.exe --headless start pwsh.exe zonder console op het scherm.
+    $conhost = Join-Path -Path $env:SystemRoot -ChildPath 'System32\conhost.exe'
     $pwsh = Join-Path -Path $PSHOME -ChildPath 'pwsh.exe'
-    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{0}"' -f $command
+    $arguments = '--headless "{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{1}"' -f $pwsh, $command
     $user = '{0}\{1}' -f $env:USERDOMAIN, $env:USERNAME
 
     $description = 'CertPilot: vernieuwt elke dag om {0:HH:mm} de certificaten met status {1}. Gemaakt met Register-CPScheduledTask.' -f $At, ($Status -join ', ')
@@ -135,7 +145,7 @@ function Register-CPScheduledTask {
         TaskName    = $TaskName
         TaskPath    = $taskPath
         Description = $description
-        Action      = New-ScheduledTaskAction -Execute $pwsh -Argument $arguments
+        Action      = New-ScheduledTaskAction -Execute $conhost -Argument $arguments
         Trigger     = $trigger
         # Interactive: alleen als de gebruiker aangemeld is, en zonder bewaard wachtwoord.
         Principal   = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited

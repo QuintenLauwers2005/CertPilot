@@ -619,6 +619,32 @@ Describe 'Find-CPTlsEndpoint' {
             $result.Address | Should -Be '192.168.56.20'
         }
 
+        It 'toont RDP een keer per adres, met de naam uit het certificaat' {
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot {
+                [PSCustomObject]@{ Name = 'kritiek-01.certpilot.local'; Address = '192.168.56.20' }
+                [PSCustomObject]@{ Name = 'ok-01.certpilot.local'; Address = '192.168.56.20' }
+                [PSCustomObject]@{ Name = 'web1.certpilot.local'; Address = '192.168.56.20' }
+                [PSCustomObject]@{ Name = 'web2.certpilot.local'; Address = '192.168.56.21' }
+            }
+            # RDP toont per adres een certificaat, welke naam er ook meekomt; 443 per naam.
+            Mock Invoke-CPTlsScan -ModuleName CertPilot {
+                foreach ($item in $Target) {
+                    $owner = if ($item.Port -eq 3389) { if ($item.Address -eq '192.168.56.20') { 'WEB1.certpilot.local' } else { 'web2.certpilot.local' } } else { $item.ComputerName }
+                    [PSCustomObject]@{
+                        ComputerName = $item.ComputerName; Address = $item.Address; Port = $item.Port; Connected = $true
+                        Subject = "CN=$owner"; Issuer = 'CN=Lab CA'; DnsNames = [string[]]@($owner)
+                        Thumbprint = if ($item.Port -eq 3389) { $item.Address.Replace('.', '').PadRight(40, 'A') } else { 'CD' * 20 }
+                        NotAfter = (Get-Date).AddDays(60); SelfSigned = $false; Protocol = 'Tls13'; Problem = $null
+                    }
+                }
+            }
+            $result = @(Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' -Port 443, 3389)
+            $rdp = @($result | Where-Object Port -eq 3389)
+            ($rdp | ForEach-Object { '{0}@{1}' -f $_.ComputerName, $_.Address }) | Should -Be @('web1.certpilot.local@192.168.56.20', 'web2.certpilot.local@192.168.56.21')
+            @($result | Where-Object Port -eq 443) | Should -HaveCount 4
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -like 'Netwerkscan klaar: 6 certificaat*' }
+        }
+
         It 'laat een fout bij het lezen van de zone door' {
             Mock Get-CPDnsZoneHost -ModuleName CertPilot { throw 'De zone certpilot.local kon niet gelezen worden op dc1: Access is denied' }
             { Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' } | Should -Throw -ExpectedMessage '*Access is denied'
@@ -688,6 +714,26 @@ Describe 'Find-CPTlsEndpoint' {
             $result = Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' -Port 8443 -IncludeFailed -ConfigurationPath 'TestDrive:\x.psd1'
             $result.Status | Should -Be 'Geen verbinding'
             $result.InConfiguration | Should -BeTrue
+        }
+
+        It 'telt een samengevoegde RDP-rij mee als een van de namen in Servers staat' {
+            Mock Get-CPDnsZoneHost -ModuleName CertPilot {
+                [PSCustomObject]@{ Name = 'oud.local'; Address = '192.168.56.30' }
+                [PSCustomObject]@{ Name = 'zz.local'; Address = '192.168.56.30' }
+            }
+            Mock Invoke-CPTlsScan -ModuleName CertPilot {
+                foreach ($item in $Target) {
+                    [PSCustomObject]@{
+                        ComputerName = $item.ComputerName; Address = $item.Address; Port = $item.Port; Connected = $true
+                        Subject = 'CN=zz.local'; Issuer = 'CN=zz.local'; DnsNames = [string[]]@('zz.local'); Thumbprint = 'EF' * 20
+                        NotAfter = (Get-Date).AddDays(60); SelfSigned = $true; Protocol = 'Tls12'; Problem = $null
+                    }
+                }
+            }
+            $result = @(Find-CPTlsEndpoint -ZoneName 'certpilot.local' -DnsServer 'dc1' -Port 3389 -ConfigurationPath 'TestDrive:\x.psd1')
+            $result | Should -HaveCount 1
+            $result[0].ComputerName | Should -Be 'zz.local'
+            $result[0].InConfiguration | Should -BeTrue
         }
 
         It 'geeft False voor een server die niet in Servers staat' {

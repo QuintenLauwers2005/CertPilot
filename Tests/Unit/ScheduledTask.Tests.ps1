@@ -55,10 +55,10 @@ Describe 'Register-CPScheduledTask' {
     }
 
     Context 'de opdracht van de taak' {
-        It 'start pwsh.exe zonder profiel en zonder vragen' {
+        It 'start pwsh.exe zonder venster, zonder profiel en zonder vragen' {
             $task = Register-CPScheduledTask -AccountFile $accountFile
-            $task.Action.Execute | Should -BeLike '*\pwsh.exe'
-            $task.Action.Arguments | Should -BeLike '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "*"'
+            $task.Action.Execute | Should -BeLike '*\System32\conhost.exe'
+            $task.Action.Arguments | Should -BeLike ('--headless "{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "*"' -f (Join-Path $PSHOME 'pwsh.exe'))
         }
 
         It 'laadt de module en roept Invoke-CPAutoRenewal aan met het volledige pad van het accountbestand' {

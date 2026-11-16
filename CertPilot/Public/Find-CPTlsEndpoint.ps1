@@ -17,6 +17,10 @@ function Find-CPTlsEndpoint {
         een server met alleen SNI-bindings toont niets. Wil je de sites van zo'n server
         vinden, gebruik dan -ZoneName.
 
+        RDP (poort 3389) kent geen SNI en toont op een adres altijd hetzelfde
+        certificaat. Wijzen meerdere namen naar dat adres, dan volgt er een rij per
+        adres, met bij voorkeur de naam die in het certificaat staat.
+
         Zonder -ComputerName, -Subnet, -ZoneName en pipeline-invoer komen de bronnen
         (en de poorten, als -Port ontbreekt) uit het blok Discovery in de configuratie.
 
@@ -340,6 +344,29 @@ function Find-CPTlsEndpoint {
                 Problem         = $result.Problem
                 InConfiguration = if ($known) { $known.Contains($result.ComputerName) -or ([bool]$result.Address -and $known.Contains($result.Address)) } else { $null }
             }
+        }
+
+        # RDP toont op een adres altijd hetzelfde certificaat, welke naam er ook meekomt:
+        # een rij per adres. De naam die in het certificaat staat, krijgt voorrang.
+        $rdpRows = @($items | Where-Object { $_.Port -eq 3389 -and $_.Address -and $_.Thumbprint })
+        if ($rdpRows.Count -gt 1) {
+            $otherRows = @($items | Where-Object { -not ($_.Port -eq 3389 -and $_.Address -and $_.Thumbprint) })
+            $merged = foreach ($group in ($rdpRows | Group-Object -Property Address, Thumbprint)) {
+                $ranked = @($group.Group | Sort-Object -Property @(
+                        @{ Expression = { $_.DnsNames -contains $_.ComputerName }; Descending = $true }
+                        @{ Expression = { [bool]$_.InConfiguration }; Descending = $true }
+                        @{ Expression = 'ComputerName' }
+                    ))
+                $row = $ranked[0]
+                if ($null -ne $row.InConfiguration) {
+                    $row.InConfiguration = [bool]@($group.Group | Where-Object { $_.InConfiguration }).Count
+                }
+                if ($group.Count -gt 1) {
+                    Write-Verbose ('RDP op {0}: {1} namen samengevoegd tot {2}' -f $row.Address, $group.Count, $row.ComputerName)
+                }
+                $row
+            }
+            $items = $otherRows + @($merged)
         }
 
         $found = @($items | Where-Object { $_.Thumbprint })

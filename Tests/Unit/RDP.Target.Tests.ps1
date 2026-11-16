@@ -27,6 +27,9 @@ Describe 'Target RDP' {
         Mock Get-ItemProperty { [PSCustomObject]@{ PortNumber = 3389 } } -ParameterFilter { $LiteralPath -like '*WinStations\RDP-Tcp' }
         Mock Set-CimInstance -RemoveParameterType InputObject { }
         Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like 'Cert:\LocalMachine\My\*' }
+        # In welke map het sleutelbestand staat: Keys (CNG) of MachineKeys (CSP).
+        $script:keyFolder = 'Keys'
+        Mock Test-Path { $LiteralPath -like ('*\Microsoft\Crypto\{0}\*' -f $script:keyFolder) } -ParameterFilter { $LiteralPath -like '*\Microsoft\Crypto\*' }
         Mock Get-Item { $script:certificate } -ParameterFilter { $LiteralPath -like 'Cert:\LocalMachine\My\*' }
         Mock Get-Acl { [System.Security.AccessControl.FileSecurity]::new() }
         Mock Set-Acl { }
@@ -70,13 +73,29 @@ Describe 'Target RDP' {
 
             $script:order | Should -Be @('acl', 'cim')
             Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter {
-                $LiteralPath -like '*\Microsoft\Crypto\*' -and
+                $LiteralPath -like '*\Microsoft\Crypto\Keys\*' -and
                 @($AclObject.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) |
                         Where-Object { $_.IdentityReference.Value -eq 'S-1-5-20' -and $_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Read }).Count -eq 1
             }
             Should -Invoke Set-CimInstance -Times 1 -Exactly -ParameterFilter { $Property.SSLCertificateSHA1Hash -eq $script:newThumbprint }
             $binding.SiteName | Should -Be 'RDP'
             $binding.Thumbprint | Should -Be $script:newThumbprint
+        }
+
+        It 'vindt een CSP-sleutel in Crypto\RSA\MachineKeys, ook al geeft .NET een CNG-object' {
+            # Zo importeert Install-CPCertificate een PFX; het labo vond dit.
+            $script:keyFolder = 'RSA\MachineKeys'
+            $null = Set-CPRdpBinding -Session $session -OldThumbprint $script:oldThumbprint -NewThumbprint $script:newThumbprint -Confirm:$false
+            Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -like '*\Microsoft\Crypto\RSA\MachineKeys\*' }
+            Should -Invoke Set-CimInstance -Times 1 -Exactly
+        }
+
+        It 'stopt als het sleutelbestand in geen van beide mappen staat' {
+            $script:keyFolder = 'nergens'
+            { Set-CPRdpBinding -Session $session -OldThumbprint $script:oldThumbprint -NewThumbprint $script:newThumbprint -Confirm:$false } |
+                Should -Throw -ExpectedMessage '*werd niet gevonden in Crypto\Keys of Crypto\RSA\MachineKeys.'
+            Should -Invoke Set-Acl -Times 0
+            Should -Invoke Set-CimInstance -Times 0
         }
 
         It 'verandert niets als RDP een ander certificaat gebruikt dan het oude' {

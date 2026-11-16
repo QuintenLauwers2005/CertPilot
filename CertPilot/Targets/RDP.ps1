@@ -118,6 +118,8 @@ function Set-CPRdpBinding {
         $certificate = Get-Item -LiteralPath $certificatePath
 
         # Het sleutelbestand: CNG in Crypto\Keys, de oudere CSP's in Crypto\RSA\MachineKeys.
+        # Ook voor een CSP-sleutel geeft .NET een RSACng met Key.UniqueName; dat zegt dus
+        # niet in welke map het bestand staat. Daarom beide mappen proberen.
         $key = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($certificate)
         if (-not $key) {
             $key = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($certificate)
@@ -125,11 +127,18 @@ function Set-CPRdpBinding {
         if (-not $key) {
             throw ('Certificaat {0} heeft geen private sleutel.' -f $toThumbprint)
         }
-        $keyPath = if ($key.PSObject.Properties['Key'] -and $key.Key.UniqueName) {
-            Join-Path -Path $env:ProgramData -ChildPath ('Microsoft\Crypto\Keys\{0}' -f $key.Key.UniqueName)
+        $keyName = if ($key.PSObject.Properties['Key'] -and $key.Key.UniqueName) {
+            $key.Key.UniqueName
         }
         else {
-            Join-Path -Path $env:ProgramData -ChildPath ('Microsoft\Crypto\RSA\MachineKeys\{0}' -f $key.CspKeyContainerInfo.UniqueKeyContainerName)
+            $key.CspKeyContainerInfo.UniqueKeyContainerName
+        }
+        $candidates = @('Microsoft\Crypto\Keys', 'Microsoft\Crypto\RSA\MachineKeys') | ForEach-Object {
+            Join-Path -Path (Join-Path -Path $env:ProgramData -ChildPath $_) -ChildPath $keyName
+        }
+        $keyPath = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $keyPath) {
+            throw ('Het sleutelbestand {0} van certificaat {1} werd niet gevonden in Crypto\Keys of Crypto\RSA\MachineKeys.' -f $keyName, $toThumbprint)
         }
         $acl = Get-Acl -LiteralPath $keyPath
         $networkService = New-Object System.Security.Principal.SecurityIdentifier ('S-1-5-20')

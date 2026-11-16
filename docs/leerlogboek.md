@@ -1179,3 +1179,39 @@ In deze update is de target RDP toegevoegd via Targets/RDP.ps1 met de functies G
   - **De controle op de server en de scan via het netwerk zien hetzelfde certificaat.**
 - **Wat misliep:** _[aanvullen]_
 - **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`Win32_TSGeneralSetting`), Claude Code.
+
+**Stap 3: de volledige keten, via de geplande taak**
+
+- **Datum:** 16 november 2026
+
+Tijdens de labtest van de automatische RDP-vernieuwing via de geplande taak (stap 3) kwamen twee problemen aan het licht die beide zijn opgelost. De taak werd afgebroken met exitcode 0xC000013A doordat Windows Terminal het consolevenster na ca. 2,7 seconden sloot; Register-CPScheduledTask start pwsh nu via conhost.exe --headless, zodat er geen venster meer verschijnt (het “Laatste resultaat” in Taakplanner is daardoor altijd 0; succes is zichtbaar in log, rapport en Teams-melding). Daarnaast vond Set-CPRdpBinding de private sleutel van een geïmporteerde PFX niet (CSP-sleutels staan in Crypto\RSA\MachineKeys i.p.v. Crypto\Keys); de zoeklogica is uitgebreid naar beide mappen en de rollback bleek correct te werken. Na deze aanpassingen heeft de taak het kritieke RDP-certificaat op WEB1 succesvol vernieuwd, geïnstalleerd en omgezet (nieuwe thumbprint 9D8F4D6F…, ca. 46 dagen geldig, status OK), bevestigd via netwerkscan en Teams-melding. Alle 477 tests slagen (Pester 5.7.1 en 6.2.0), codedekking 95,6 %, analyzer 0 meldingen; er is nog niets gecommit.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Initialize-CPLabRdp.ps1 -Reset -DaysUntilExpiry 3` op WEB1 | RDP-certificaat `C7E729C41547CDF56D50EB0CC1B3785667088949`, 2 dagen, `Kritiek` |
+| `Find-CPTlsEndpoint -Credential $cred`, poort 3389, na het samenvoegen | Eén rij `WEB1.certpilot.local`, `InConfiguration` True; de hele scan vond 16 certificaten in plaats van 31 |
+| Eerste pogingen met de hand en via de taak, step-ca niet gestart | `Mislukt`: "actively refused (localhost:9000)"; `Install-CPCertificate` deed niets |
+| `Start-ScheduledTask`, taak met venster (18:35 en 18:48) | `LastTaskResult` `0xC000013A`; geen regel in het log |
+| Tijdelijke testtaken, 5 s wachten en `exit 3` | Met venster: `0xC000013A` na ongeveer 2,7 s; met `-WindowStyle Hidden` ook; via `conhost.exe` of `conhost.exe --headless`: loopt door, maar geeft `0`; meteen `exit 3`: `3` |
+| Taak via `conhost.exe --headless`, 19:38 | Aanvraag gelukt (`FE3B629F...`), RDP omzetten mislukt: sleutelbestand niet gevonden in `Crypto\Keys`; nieuw certificaat weer verwijderd, RDP bleef op `C7E729C4...`, Teams: "1 certificaat/certificaten mislukt" |
+| Taak na de correctie, 19:47 | DNS-01, `9D8F4D6F999F502D1D8968E1D87601814C9D0E88` geldig tot 2 januari 2027, "1 binding(s) omgezet, oud certificaat verwijderd", "1 geinstalleerd, 0 mislukt"; Teams: "1 certificaat/certificaten vernieuwd" |
+| Netwerkscan na de taak, poort 3389 | `9D8F4D6F...`, uitgegeven door `CertPilot-Lab-CA Intermediate CA` |
+| mstsc naar `WEB1.certpilot.local` | _[aanvullen: waarschuwing ja/nee, thumbprint]_ |
+| Unit-tests | 477 geslaagd, 0 mislukt, codedekking 95,6%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **Geen nieuwe code voor de keten zelf.** `Invoke-CPCertificateRenewal` vernieuwt het RDP-certificaat zoals elk ander, omdat het in de inventaris een site heeft (`RDP`). Het menu en `Invoke-CPAutoRenewal` roepen `Install-CPCertificate` aan zonder `-Target`, dus met IIS en RDP.
+  - **RDP één keer per adres in de scan.** RDP kent geen SNI: elke naam die naar hetzelfde adres wijst, toont hetzelfde certificaat. `Find-CPTlsEndpoint` voegt die rijen samen, met bij voorkeur de naam die in het certificaat staat. Eindpunten zonder certificaat blijven per naam staan.
+  - **De taak zonder venster, via `conhost.exe --headless`,** in plaats van de standaardterminal te wijzigen of het wachtwoord in Taakplanner te bewaren. Zo werkt de taak op elke pc, en verschijnt er 's ochtends geen venster. De prijs: Taakplanner toont de exit code niet meer.
+  - **Het sleutelbestand in beide mappen zoeken,** en stoppen met een duidelijke melding vóór er iets verandert als het nergens staat.
+- **Vaststellingen:**
+  - **De taak vond het RDP-certificaat zelf** en zette alleen RDP om; IIS gebruikte het niet.
+  - **Het terugdraaien werkte in het echt:** na de mislukte omzetting bleef RDP bruikbaar met het oude certificaat.
+  - **Een gemiste uitvoering bij het aanmelden (15:47) werd niet afgebroken,** een taak die met de hand gestart werd wel.
+  - **Hoe een sleutel opgeslagen wordt, hangt af van hoe het certificaat gemaakt werd:** `New-SelfSignedCertificate` maakt een CNG-sleutel (`Crypto\Keys`), de import van een PFX een CSP-sleutel (`Crypto\RSA\MachineKeys`). .NET geeft voor beide een `RSACng`-object.
+- **Wat misliep:**
+  - **step-ca draaide niet:** Docker Desktop was niet gestart na een herstart van de pc. Na het starten van Docker Desktop antwoordde de CA.
+  - **Het labscript startte ik eerst op mijn pc** in plaats van op WEB1.
+  - **Ik keek te vroeg naar het resultaat:** zolang de taak `Running` is, staat het nieuwe certificaat er nog niet.
+  - **De twee fouten hierboven**, die de labotest van stap 2 niet vond: daar maakte `New-SelfSignedCertificate` een CNG-sleutel, en de taak werd toen niet getest.
+- **Bron:** Mijn eigen testuitvoer, logbestand van CertPilot, Claude Code.
