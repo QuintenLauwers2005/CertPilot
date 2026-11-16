@@ -1215,3 +1215,41 @@ Tijdens de labtest van de automatische RDP-vernieuwing via de geplande taak (sta
   - **Ik keek te vroeg naar het resultaat:** zolang de taak `Running` is, staat het nieuwe certificaat er nog niet.
   - **De twee fouten hierboven**, die de labotest van stap 2 niet vond: daar maakte `New-SelfSignedCertificate` een CNG-sleutel, en de taak werd toen niet getest.
 - **Bron:** Mijn eigen testuitvoer, logbestand van CertPilot, Claude Code.
+
+### Extra 7: AD CS als tweede CA
+
+- **Datum:** 16 november 2026
+- **Waarom:** in het designverslag staat dat AD CS geen ACME spreekt, en dat CertPilot daarvoor een tweede manier van aanvragen nodig heeft. Veel Windows-omgevingen gebruiken AD CS voor interne certificaten. Het toont ook of de afspraak voor providers in `Providers\Acme.ps1` werkt: een nieuwe CA zonder dat `Install-CPCertificate`, de targets, het menu of de taak moeten veranderen.
+
+**Stap 1: een Enterprise CA in het labo**
+
+De lab-CA op DC1 werkt na Initialize-CPLabAdcs.ps1 (met wachtlus voor gereedheid) en publiceert het WebServer-sjabloon. Get-Certificate faalt zowel als computeraccount (geen Enroll-recht) als via CurrentUser (client weigert computersjabloon aan gebruiker), maar de beoogde provider-methode slaagt: een met .NET gegenereerde CSR wordt via certreq -submit op DC1 ingediend en levert een geldig certificaat op (CN=adcs-test.certpilot.local, uitgegeven door CertPilot-Lab-AD-CA, 2 jaar geldig, correcte SAN). WEB1 vertrouwt de root via Active Directory na gpupdate; de sleutelmatch kon niet meer worden gecontroleerd door verlopen sessievariabelen, maar de CA tekent de publieke sleutel uit de CSR.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Initialize-CPLabAdcs.ps1 -WhatIf` op DC1, via een PSSession | "Rol AD CS installeren" en "Enterprise Root CA inrichten" gesimuleerd, `Result` `Gesimuleerd`; ook een reeks "Set Alias"-meldingen van de module CimCmdlets |
+| `Initialize-CPLabAdcs.ps1`, eerste keer | Rol geïnstalleerd en CA ingericht; daarna "RPC server is unavailable" bij `Get-CATemplate` |
+| `Initialize-CPLabAdcs.ps1`, na de correctie | CA bestond al, sjabloon `WebServer` was al gepubliceerd; `ConfigString` `DC1.certpilot.local\CertPilot-Lab-AD-CA`, root `F147F5DF7415D5CD59E21DBC1E52B4286FC36ACC`, geldig tot 16 november 2031, `Result` `Overgeslagen` |
+| `Get-Certificate -Template WebServer`, `LocalMachine\My` op DC1 | `CERTSRV_E_TEMPLATE_DENIED`: de aanvraag gebeurde als de computer `DC1$` |
+| `Get-Certificate -Template WebServer`, `CurrentUser\My` op DC1 | `CONTEXT_E_ROLENOTFOUND`: "This type of certificate can be issued only to a computer" |
+| CSR met .NET op mijn pc, `certreq -submit -attrib CertificateTemplate:WebServer` op DC1 | Exit code 0, RequestId 3, `Issued`; `CN=adcs-test.certpilot.local`, uitgegeven door `CertPilot-Lab-AD-CA`, 16/11/2026 tot 15/11/2028, SAN `adcs-test.certpilot.local` |
+| `gpupdate /target:computer /force` op WEB1 | Root `F147F5DF...` staat in `LocalMachine\Root` |
+| PSScriptAnalyzer op `./Lab` | 0 meldingen |
+
+- **Designkeuzes:**
+  - **De CA staat op DC1.** Microsoft raadt een CA op een domeincontroller af, onder meer omdat je de rol van de server dan niet meer los kunt wijzigen. Het labo heeft geen derde server; een aparte VM zou meer geheugen en opzetwerk vragen.
+  - **Een Enterprise Root CA, geen standalone CA.** Een Enterprise CA staat in Active Directory: domeinleden vertrouwen de root automatisch, en de sjablonen bepalen wie wat mag aanvragen.
+  - **Het sjabloon `WebServer`,** omdat de naam in de aanvraag zelf gekozen mag worden. Domain Admins en Enterprise Admins hebben standaard het recht *Enroll*. Het geeft certificaten van 2 jaar.
+  - **De provider dient een eigen CSR in met `certreq -submit`, op de CA-server zelf.** `Get-Certificate` werkt niet voor een computersjabloon als gebruiker. En de aanvraag vanaf WEB1 via remoting zou het "double hop"-probleem hebben: een remote sessie kan het wachtwoord niet doorgeven aan een derde server.
+  - **De sleutel en de CSR komen van CertPilot zelf,** met .NET (`CertificateRequest`), zoals bij ACME. Zo blijft het contract hetzelfde: een PFX met wachtwoord.
+  - **Het script wacht tot de CA antwoordt** (`certutil -ping`, hoogstens 60 seconden), en haalt de domeinnaam op zonder CIM, zodat `-WhatIf` geen ruis meer toont.
+- **Vaststellingen:**
+  - **Het sjabloon `WebServer` was al gepubliceerd:** AD CS doet dat zelf bij een Enterprise CA.
+  - **DC1 vroeg meteen zelf een certificaat aan** (`CN=DC1.certpilot.local`, sjabloon voor domeincontrollers), zodra de CA er was.
+  - **Het inrichten van de CA lukte via PowerShell remoting;** ik moest niet naar de console van DC1.
+  - **De tip over CredSSP in de foutmelding van `Get-Certificate` was niet van toepassing.** PowerShell remoting voegt die tip toe aan bijna elke fout.
+- **Wat misliep:**
+  - **De CA antwoordde nog niet vlak na het inrichten** ("RPC server is unavailable"). Opgelost met de wachtlus.
+  - **Ik voerde commando's uit op DC1 en WEB1 die op mijn pc hoorden.** `$cred` en de sessie bestaan alleen op mijn pc.
+  - **Het eerste testcommando van Claude Code had geen controle voor een mislukte aanvraag.** De variabele met het certificaat was leeg, waardoor `Remove-Item` vroeg om de hele store `LocalMachine\My` op DC1 te verwijderen. Ik bevestigde met `y`. Windows weigerde ("built-in system store"), en daarna werd nagekeken dat het certificaat van de CA en dat van DC1 er nog stonden.
+- **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`Install-AdcsCertificationAuthority`, `certreq`, `Get-Certificate`), Claude Code.
