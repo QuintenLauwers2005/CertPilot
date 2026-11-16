@@ -1149,3 +1149,33 @@ In deze lab-update is het script Initialize-CPLabRdp.ps1 toegevoegd om op WEB1 R
 - **Wat misliep:**
   - **Het script stond nog niet op WEB1:** `.\Initialize-CPLabRdp.ps1` in `C:\WINDOWS\system32` werd niet gevonden. Ik heb het via een PSSession naar `C:\CertPilotLab` gekopieerd.
 - **Bron:** Mijn eigen testuitvoer, Microsoft Open Specifications [MS-RDPBCGR] 2.2.1.1 en 2.2.1.2 (X.224 Connection Request en Confirm), Claude Code.
+
+**Stap 2: de target RDP, en omzetten met Install-CPCertificate**
+
+- **Datum:** 16 november 2026
+
+In deze update is de target RDP toegevoegd via Targets/RDP.ps1 met de functies Get-CPRdpBinding en Set-CPRdpBinding, zodat CertPilot RDP-certificaten kan uitlezen en omzetten (inclusief het toekennen van leesrechten aan NETWORK SERVICE). Test-CPRemoteTlsCertificate.ps1 en Install-CPCertificate.ps1 zijn hierop aangepast: bij RDP-bindings wordt eerst de RDP-aanvraag gestuurd, omzettingen zijn transactioneel (IIS en RDP rollen terug bij fouten) en het oude certificaat wordt alleen verwijderd als het nergens meer in gebruik is. De README is bijgewerkt en er is een labtest toegevoegd die de RDP-target zonder CA verifieert door een tweede testcertificaat om te zetten, te controleren en weer terug te zetten.
+
+| Controle | Resultaat |
+|----------|-----------|
+| Tweede testcertificaat op WEB1 (`New-SelfSignedCertificate`, 60 dagen), zonder leesrecht voor NETWORK SERVICE | `7A2287971526C7B81F38B01074CCFC7A56825D71` |
+| `Set-CPRdpBinding` van `42B4F834...` naar `7A228797...` | Binding `RDP (*:3389:)` met `7A228797...` |
+| `Test-CPRemoteTlsCertificate` op WEB1, met eerst de RDP-aanvraag | `Controle: OK` |
+| `Find-CPTlsEndpoint -Credential $cred`, WEB1 poort 3389 | `7A228797...`, 59 dagen, `OK` |
+| `Set-CPRdpBinding` terug, daarna `Remove-Item -DeleteKey` | RDP weer op `42B4F834...`; testcertificaat en sleutel verwijderd |
+| Unit-tests | 473 geslaagd, 0 mislukt, codedekking 95,5%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **Dezelfde afspraak als `Targets\IIS.ps1`:** `Get-CP<Doel>Binding` en `Set-CP<Doel>Binding` in een bestaande sessie, die `CertPilot.Binding`-objecten teruggeven. `Install-CPCertificate` roept ze op naam aan; een nieuw doel is een nieuw bestand.
+  - **`-Target` is standaard `IIS, RDP`.** Elke binding die het oude certificaat gebruikt, wordt omgezet, zonder dat de gebruiker moet weten waar het certificaat gebruikt wordt. `-Target` beperkt dat.
+  - **`Set-CPRdpBinding` verandert niets als RDP een ander certificaat gebruikt dan het oude.** Een certificaat dat met de hand voor RDP gekozen werd, blijft zo staan.
+  - **Eerst het leesrecht, dan het certificaat.** TermService draait als NETWORK SERVICE (SID `S-1-5-20`); zonder leesrecht op de private sleutel valt RDP terug op zijn eigen zelfondertekende certificaat. Het sleutelbestand staat voor CNG in `Crypto\Keys`, voor de oudere CSP's in `Crypto\RSA\MachineKeys`.
+  - **Omzetten doel per doel, met terugzetten.** Mislukt RDP nadat IIS al omgezet was, dan gaat IIS terug naar het oude certificaat, en de melding zegt welk doel faalde. Na een mislukte controle gaan alle omgezette doelen terug.
+  - **Het oude certificaat wordt alleen verwijderd als geen enkel doel het nog gebruikt,** IIS noch RDP.
+  - **Terugzetten is dezelfde functie met de thumbprints omgedraaid.**
+- **Vaststellingen:**
+  - **De wissel werkt meteen,** zonder TermService te herstarten: de controle en de scan zagen direct het nieuwe certificaat.
+  - **Het leesrecht dat `Set-CPRdpBinding` toekent, volstaat.** Het testcertificaat had vooraf geen recht voor NETWORK SERVICE, en RDP gebruikte het toch. Ik heb niet getest wat er gebeurt zonder dat recht.
+  - **De controle op de server en de scan via het netwerk zien hetzelfde certificaat.**
+- **Wat misliep:** _[aanvullen]_
+- **Bron:** Mijn eigen testuitvoer, Microsoft Learn (`Win32_TSGeneralSetting`), Claude Code.
