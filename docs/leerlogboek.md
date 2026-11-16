@@ -1378,3 +1378,29 @@ Het dashboard is uitgebreid met een tijdlijn die de CriticalDays- en WarningDays
   - **Een lege `LogPath` uit de configuratie gaf een fout** ("is not a valid value for the LogPath variable"): een parameter met `ValidateNotNullOrEmpty` mag ook binnen de functie geen lege waarde krijgen. Gevonden door de tests.
   - **De koppen van kolommen met getallen stonden links, de getallen rechts.** Na de labotest rechts gezet.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+**Stap 3: het dashboard in de keten**
+
+- **Datum:** 17 november 2026
+
+Invoke-CPAutoRenewal werkt na de vernieuwing het dashboard bij (inclusief optionele Discovery-scan) en geeft het resultaat een Dashboard-eigenschap; de Teams-melding toont nu het dashboardpad. Start-CPInteractive heeft keuze 6 “Dashboard openen” gekregen, die inventaris + scan gebruikt en het bestand opent. README en tests zijn bijgewerkt (8 nieuwe tests). De labtest bevestigt dat zowel het menu als de geplande taak het dashboard correct genereren, met de uitvoering zelf in de vernieuwingslijst, een bijgewerkte trend en een Teams-melding die naar het dashboard verwijst.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Start-CPInteractive`, keuze 6 | "Inventaris van 192.168.56.20 ...", "Netwerk scannen voor het dashboard ...", "Geschreven: ...\reports\certpilot-dashboard.html"; het dashboard opende |
+| Geplande taak, log | 00:38:44 "Automatische vernieuwing klaar: 16 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt"; 00:38:47 tot 00:38:51 de netwerkscan (16 certificaten); 00:38:51 "Dashboard geschreven ... (16 certificaten)"; 00:38:52 Teams-melding |
+| Teams | "CertPilot: niets te vernieuwen", met onderaan "Dashboard: C:\Automation-and-Scripting\CertPilot\CertPilot\reports\certpilot-dashboard.html" |
+| Dashboard na de taak | "Bijgewerkt op 2026-11-17 00:38"; een staaf voor 17/11 in de trend; bovenaan de laatste vernieuwingen 2026-11-17 00:38:44; koppen van getallen rechts uitgelijnd |
+| Unit-tests | 542 geslaagd, 0 mislukt, codedekking 95,9%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **Het dashboard komt na de samenvatting in het log,** zodat de uitvoering zelf al in "Laatste automatische vernieuwingen" staat.
+  - **Een mislukt dashboard of een mislukte scan laat de vernieuwing niet mislukken.** Ze worden gelogd als waarschuwing; zonder scan komt er een dashboard zonder die sectie. Het dashboard is informatie, de vernieuwing is het werk.
+  - **Scannen alleen met een blok `Discovery`,** zoals afgesproken; in het labo kost dat ongeveer 4 seconden per uitvoering.
+  - **De Teams-melding verwijst naar het dashboard** in plaats van naar het rapport van die uitvoering: het dashboard toont meer, en het pad blijft hetzelfde.
+  - **Keuze 6 in het menu gebruikt de bewaarde inventaris,** zoals keuze 2 en 3.
+- **Vaststellingen:**
+  - **Het pad in de Teams-melding is lokaal.** Alleen op de beheer-pc kun je het openen. Voor collega's zou `ReportPath` naar een gedeelde map of een interne webserver moeten wijzen; dat kan zonder codewijziging.
+- **Wat misliep:**
+  - **In de tests draaide de mock van `Export-CPDashboard` een keer per certificaat,** ook met een `end`-blok: Pester voert de inhoud van een mock per object uit de pipeline uit. De code neemt nu het laatste resultaat (`Select-Object -Last 1`), en de tests controleren de volgorde in plaats van het exacte aantal aanroepen.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
