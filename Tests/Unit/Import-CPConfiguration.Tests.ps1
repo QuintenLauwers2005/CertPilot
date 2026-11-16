@@ -225,6 +225,47 @@ Describe 'Import-CPConfiguration' {
         }
     }
 
+    Context 'Provider en het optionele blok Adcs' {
+        It 'is niet verplicht: dan is de provider Acme' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile)
+            $config.Provider | Should -Be 'Acme'
+            $config.Adcs | Should -BeNullOrEmpty
+        }
+
+        It 'vult het sjabloon WebServer en de server uit de CA aan' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Provider = "'Adcs'"; Adcs = "@{ CertificationAuthority = 'DC1.certpilot.local\Lab-CA' }" })
+            $config.Provider | Should -Be 'Adcs'
+            $config.Adcs.CertificationAuthority | Should -Be 'DC1.certpilot.local\Lab-CA'
+            $config.Adcs.Template | Should -Be 'WebServer'
+            $config.Adcs.Server | Should -Be 'DC1.certpilot.local'
+        }
+
+        It 'neemt Template en Server over als ze er staan' {
+            $config = Import-CPConfiguration -Path (New-ConfigFile -Values @{ Adcs = "@{ CertificationAuthority = 'DC1\Lab-CA'; Template = 'CertPilotWeb'; Server = '192.168.56.10' }" })
+            $config.Adcs.Template | Should -Be 'CertPilotWeb'
+            $config.Adcs.Server | Should -Be '192.168.56.10'
+        }
+
+        It 'weigert <Omschrijving>' -TestCases @(
+            @{ Omschrijving = 'een onbekende provider'; Values = @{ Provider = "'Vault'" }; Message = '*Provider moet Acme of Adcs zijn, maar is "Vault"*' }
+            @{ Omschrijving = 'Adcs zonder blok Adcs'; Values = @{ Provider = "'Adcs'" }; Message = '*Provider Adcs heeft een blok Adcs nodig*' }
+            @{ Omschrijving = 'Acme zonder blok Acme'; Values = @{ Provider = "'Acme'" }; Message = '*Provider Acme heeft een blok Acme nodig*' }
+            @{ Omschrijving = 'een blok zonder CA'; Values = @{ Adcs = "@{ Template = 'WebServer' }" }; Message = '*Adcs.CertificationAuthority ontbreekt*' }
+            @{ Omschrijving = 'een CA zonder server'; Values = @{ Adcs = "@{ CertificationAuthority = 'Lab-CA' }" }; Message = '*Adcs.CertificationAuthority moet <server>\<naam van de CA> zijn*' }
+            @{ Omschrijving = 'een leeg sjabloon'; Values = @{ Adcs = "@{ CertificationAuthority = 'DC1\Lab-CA'; Template = '' }" }; Message = '*Adcs.Template moet een niet-lege tekst zijn*' }
+            @{ Omschrijving = 'een tekst in plaats van een blok'; Values = @{ Adcs = "'DC1\Lab-CA'" }; Message = '*Adcs moet een blok*' }
+        ) {
+            $path = New-ConfigFile -Values $Values
+            { Import-CPConfiguration -Path $path } | Should -Throw -ExpectedMessage $Message
+        }
+
+        It 'waarschuwt voor een onbekende sleutel in het blok' {
+            $path = New-ConfigFile -Values @{ Adcs = "@{ CertificationAuthority = 'DC1\Lab-CA'; Sjabloon = 'WebServer' }" }
+            $null = Import-CPConfiguration -Path $path -WarningVariable warnings -WarningAction SilentlyContinue
+            "$warnings" | Should -BeLike '*Onbekende sleutel Adcs.Sjabloon*'
+        }
+    }
+
     Context 'een bestand dat niet bestaat of niet te lezen is' {
         It 'geeft een duidelijke fout als het bestand niet bestaat' {
             $thrown = { Import-CPConfiguration -Path 'TestDrive:\bestaatniet.psd1' } | Should -Throw -PassThru

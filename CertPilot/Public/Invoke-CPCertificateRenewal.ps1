@@ -6,9 +6,13 @@ function Invoke-CPCertificateRenewal {
     .DESCRIPTION
         Neemt de objecten van Test-CPCertificateExpiry aan uit de pipeline. Voor elk
         certificaat met de status Waarschuwing, Kritiek of Vervallen vraagt het een
-        nieuw certificaat aan bij de ACME-server, met dezelfde namen (provider Acme).
-        De CA controleert de namen met DNS-01 (een TXT-record op de DNS-server) of
-        met HTTP-01 (een bestand op de webserver waar het certificaat staat).
+        nieuw certificaat aan, met dezelfde namen, bij een van twee providers:
+
+          Acme  een ACME-server zoals step-ca. De CA controleert de namen met DNS-01
+                (een TXT-record op de DNS-server) of met HTTP-01 (een bestand op de
+                webserver waar het certificaat staat).
+          Adcs  een AD CS-CA (Active Directory Certificate Services). Er is geen
+                challenge: het account moet het recht Enroll hebben op het sjabloon.
 
         Installeren doet deze functie niet: stuur het resultaat door naar
         Install-CPCertificate. Zo kan je eerst bekijken wat er aangevraagd is.
@@ -18,9 +22,11 @@ function Invoke-CPCertificateRenewal {
         Certificaten met status OK, en certificaten die door geen enkele site
         gebruikt worden, worden overgeslagen.
 
-        De ACME-server, de challenge, de DNS-zone en de DNS-server komen uit de
-        parameters, of anders uit het blok Acme in de configuratie. Zonder keuze is
-        de challenge Dns01.
+        De provider komt uit -Provider, anders uit Provider in de configuratie, en
+        anders is het Acme. De ACME-server, de challenge, de DNS-zone en de DNS-server
+        komen uit de parameters, of anders uit het blok Acme in de configuratie;
+        zonder keuze is de challenge Dns01. Voor Adcs komen de CA, het sjabloon en de
+        CA-server uit -CertificationAuthority en het blok Adcs.
 
     .PARAMETER InputObject
         Een CertPilot.CertificateInventoryItem met een Status, zoals Test-CPCertificateExpiry het teruggeeft.
@@ -28,9 +34,17 @@ function Invoke-CPCertificateRenewal {
     .PARAMETER Status
         Welke statussen vernieuwd worden. Standaard Waarschuwing, Kritiek en Vervallen.
 
+    .PARAMETER Provider
+        Acme of Adcs. Anders Provider uit de configuratie, en anders Acme.
+
+    .PARAMETER CertificationAuthority
+        Voor Adcs: de CA als <server>\<naam van de CA>. Anders
+        Adcs.CertificationAuthority uit de configuratie.
+
     .PARAMETER Credential
         Voor DNS-01 een account dat TXT-records mag aanmaken op de DNS-server; voor
-        HTTP-01 een account met adminrechten op de webservers. In het labo is dat
+        HTTP-01 een account met adminrechten op de webservers; voor Adcs een account
+        met het recht Enroll op het sjabloon en toegang tot de CA-server. In het labo is dat
         dezelfde domeinbeheerder als voor de servers; in een echte omgeving bij
         voorkeur een apart account met alleen de nodige rechten.
 
@@ -79,12 +93,18 @@ function Invoke-CPCertificateRenewal {
         Vraagt aan met HTTP-01: de CA haalt een bestand op van elke webserver, en de
         DNS-server blijft onaangeroerd.
 
+    .EXAMPLE
+        $status | Invoke-CPCertificateRenewal -Credential $cred -Provider Adcs
+
+        Vraagt aan bij de AD CS-CA uit het blok Adcs van de configuratie.
+
     .OUTPUTS
         CertPilot.RenewalResult, een per certificaat dat niet OK was. Bij resultaat
         Aangevraagd zit het nieuwe certificaat in de eigenschap Certificate.
 
     .NOTES
-        Vereist Posh-ACME op deze pc (Install-Module Posh-ACME -Scope CurrentUser).
+        Acme vereist Posh-ACME op deze pc (Install-Module Posh-ACME -Scope CurrentUser).
+        Adcs vereist PowerShell remoting naar de CA-server.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType('CertPilot.RenewalResult')]
@@ -99,6 +119,12 @@ function Invoke-CPCertificateRenewal {
         [System.Management.Automation.PSCredential]
         [System.Management.Automation.Credential()]
         $Credential = [System.Management.Automation.PSCredential]::Empty,
+
+        [ValidateSet('Acme', 'Adcs')]
+        [string]$Provider,
+
+        [ValidatePattern('^[^\\]+\\[^\\]+$')]
+        [string]$CertificationAuthority,
 
         [ValidateSet('Dns01', 'Http01')]
         [string]$Challenge,
@@ -117,11 +143,12 @@ function Invoke-CPCertificateRenewal {
     )
 
     begin {
-        # Ontbrekende instellingen aanvullen uit het blok Acme in de configuratie.
+        # Ontbrekende instellingen aanvullen uit de configuratie. Zonder -Provider is
+        # de configuratie altijd nodig, want daar staat welke provider het is.
         $settings = @{ Challenge = $Challenge; DirectoryUrl = $DirectoryUrl; ZoneName = $ZoneName; DnsServer = $DnsServer }
         $complete = $DirectoryUrl -and $Challenge -and ($Challenge -eq 'Http01' -or ($ZoneName -and $DnsServer))
-        if (-not $complete) {
-            $configuration = $null
+        $configuration = $null
+        if (-not $Provider -or $Provider -eq 'Adcs' -or -not $complete) {
             if ($PSBoundParameters.ContainsKey('ConfigurationPath')) {
                 $configuration = Import-CPConfiguration -Path $ConfigurationPath
             }
@@ -138,18 +165,36 @@ function Invoke-CPCertificateRenewal {
                 if (-not $settings.DnsServer) { $settings.DnsServer = $configuration.Acme.DnsServer }
             }
         }
-        if (-not $settings.Challenge) {
-            $settings.Challenge = 'Dns01'
-        }
-        $missing = @(
-            if (-not $settings.DirectoryUrl) { '-DirectoryUrl (Acme.DirectoryUrl)' }
-            if ($settings.Challenge -eq 'Dns01') {
-                if (-not $settings.ZoneName) { '-ZoneName (Acme.DnsZone)' }
-                if (-not $settings.DnsServer) { '-DnsServer (Acme.DnsServer)' }
+
+        $providerName = if ($Provider) { $Provider } elseif ($configuration -and $configuration.Provider) { $configuration.Provider } else { 'Acme' }
+        if ($providerName -eq 'Adcs') {
+            $adcs = @{ CertificationAuthority = $CertificationAuthority }
+            if ($configuration -and $configuration.Adcs) {
+                if (-not $adcs.CertificationAuthority) { $adcs.CertificationAuthority = $configuration.Adcs.CertificationAuthority }
+                # Sjabloon en server uit de configuratie horen alleen bij de CA uit de configuratie.
+                if ($adcs.CertificationAuthority -eq $configuration.Adcs.CertificationAuthority) {
+                    $adcs.Template = $configuration.Adcs.Template
+                    $adcs.Server = $configuration.Adcs.Server
+                }
             }
-        )
-        if ($missing) {
-            throw ('Er ontbreken instellingen om te vernieuwen met {0}: {1}. Geef ze op als parameter of zet ze in het blok Acme van de configuratie.' -f $settings.Challenge, ($missing -join ', '))
+            if (-not $adcs.CertificationAuthority) {
+                throw 'Er ontbreken instellingen om te vernieuwen met Adcs: -CertificationAuthority (Adcs.CertificationAuthority). Geef ze op als parameter of zet ze in het blok Adcs van de configuratie.'
+            }
+        }
+        else {
+            if (-not $settings.Challenge) {
+                $settings.Challenge = 'Dns01'
+            }
+            $missing = @(
+                if (-not $settings.DirectoryUrl) { '-DirectoryUrl (Acme.DirectoryUrl)' }
+                if ($settings.Challenge -eq 'Dns01') {
+                    if (-not $settings.ZoneName) { '-ZoneName (Acme.DnsZone)' }
+                    if (-not $settings.DnsServer) { '-DnsServer (Acme.DnsServer)' }
+                }
+            )
+            if ($missing) {
+                throw ('Er ontbreken instellingen om te vernieuwen met {0}: {1}. Geef ze op als parameter of zet ze in het blok Acme van de configuratie.' -f $settings.Challenge, ($missing -join ', '))
+            }
         }
 
         $items = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -206,6 +251,10 @@ function Invoke-CPCertificateRenewal {
             elseif ($names.Count -eq 0) {
                 $skipReason = 'geen DNS-naam gevonden in het certificaat'
             }
+            elseif ($providerName -eq 'Adcs') {
+                # Geen challenge: de CA controleert de namen niet, alleen het recht Enroll.
+                $skipReason = $null
+            }
             elseif ($settings.Challenge -eq 'Http01') {
                 $wildcards = @($names | Where-Object { $_.StartsWith('*.') })
                 if ($wildcards) {
@@ -236,23 +285,36 @@ function Invoke-CPCertificateRenewal {
             }
 
             try {
-                # -Confirm:$false: de gebruiker bevestigde hierboven al; niet opnieuw vragen per stap.
-                $requestParameters = @{
-                    DnsName      = $names
-                    DirectoryUrl = $settings.DirectoryUrl
-                    Challenge    = $settings.Challenge
-                    Credential   = $Credential
-                    Confirm      = $false
-                }
-                if ($settings.Challenge -eq 'Dns01') {
-                    $requestParameters.ZoneName = $settings.ZoneName
-                    $requestParameters.DnsServer = $settings.DnsServer
+                if ($providerName -eq 'Adcs') {
+                    $adcsParameters = @{
+                        DnsName                = $names
+                        CertificationAuthority = $adcs.CertificationAuthority
+                        Credential             = $Credential
+                        Confirm                = $false
+                    }
+                    if ($adcs.Template) { $adcsParameters.Template = $adcs.Template }
+                    if ($adcs.Server) { $adcsParameters.Server = $adcs.Server }
+                    $newCertificate = Request-CPAdcsCertificate @adcsParameters
                 }
                 else {
-                    # HTTP-01: het bestand komt op de server waar het certificaat nu staat.
-                    $requestParameters.WebServer = $item.ComputerName
+                    # -Confirm:$false: de gebruiker bevestigde hierboven al; niet opnieuw vragen per stap.
+                    $requestParameters = @{
+                        DnsName      = $names
+                        DirectoryUrl = $settings.DirectoryUrl
+                        Challenge    = $settings.Challenge
+                        Credential   = $Credential
+                        Confirm      = $false
+                    }
+                    if ($settings.Challenge -eq 'Dns01') {
+                        $requestParameters.ZoneName = $settings.ZoneName
+                        $requestParameters.DnsServer = $settings.DnsServer
+                    }
+                    else {
+                        # HTTP-01: het bestand komt op de server waar het certificaat nu staat.
+                        $requestParameters.WebServer = $item.ComputerName
+                    }
+                    $newCertificate = Request-CPAcmeCertificate @requestParameters
                 }
-                $newCertificate = Request-CPAcmeCertificate @requestParameters
 
                 $result.Certificate = $newCertificate
                 $result.NewThumbprint = $newCertificate.Thumbprint

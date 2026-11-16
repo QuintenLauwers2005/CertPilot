@@ -250,6 +250,86 @@ Describe 'Invoke-CPCertificateRenewal' {
         }
     }
 
+    Context 'AD CS' {
+        BeforeEach {
+            Mock Request-CPAdcsCertificate -ModuleName CertPilot {
+                $script:requested.Add($DnsName[0])
+                [PSCustomObject]@{
+                    PSTypeName = 'CertPilot.IssuedCertificate'; Provider = 'Adcs'; DnsNames = $DnsName; Thumbprint = 'D' * 40
+                    NotAfter = [datetime]'2028-11-16'; PfxPath = 'C:\adcs\cert.pfx'
+                }
+            }
+            $script:authority = 'DC1.certpilot.local\Lab-AD-CA'
+        }
+
+        It 'vraagt aan bij AD CS met -Provider Adcs, zonder ACME-instellingen' {
+            $result = $script:items[3] | Invoke-CPCertificateRenewal -Provider Adcs -CertificationAuthority $authority -Credential $adminCredential
+            $result.Result | Should -Be 'Aangevraagd'
+            $result.NewThumbprint | Should -Be ('D' * 40)
+            $result.NewNotAfter | Should -Be ([datetime]'2028-11-16')
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 0
+            Should -Invoke Request-CPAdcsCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $DnsName -eq 'kritiek-01.certpilot.local' -and $CertificationAuthority -eq 'DC1.certpilot.local\Lab-AD-CA' -and
+                $Credential.UserName -eq 'CERTPILOT\admin' -and -not $PesterBoundParameters.ContainsKey('Template') -and -not $PesterBoundParameters.ContainsKey('Server')
+            }
+        }
+
+        It 'controleert de zone niet: AD CS kent geen challenge' {
+            $outside = New-StatusItem -Name 'extern' -DaysRemaining 2 -Status 'Kritiek' -DnsNames @('www.example.com')
+            $result = $outside | Invoke-CPCertificateRenewal -Provider Adcs -CertificationAuthority $authority
+            $result.Result | Should -Be 'Aangevraagd'
+        }
+
+        It 'neemt de provider, de CA, het sjabloon en de server uit de configuratie' {
+            $configPath = 'TestDrive:\CertPilot-adcs.psd1'
+            Set-Content -Path $configPath -Value @(
+                "@{ Servers = @('WEB1'); CriticalDays = 7; WarningDays = 16; LogPath = 'logs'; ReportPath = 'rapporten'; Provider = 'Adcs'"
+                "   Adcs = @{ CertificationAuthority = 'DC1.certpilot.local\Lab-AD-CA'; Template = 'CertPilotWeb'; Server = '192.168.56.10' } }"
+            )
+            $null = $script:items[1] | Invoke-CPCertificateRenewal -ConfigurationPath $configPath
+            Should -Invoke Request-CPAdcsCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $CertificationAuthority -eq 'DC1.certpilot.local\Lab-AD-CA' -and $Template -eq 'CertPilotWeb' -and $Server -eq '192.168.56.10'
+            }
+        }
+
+        It 'gebruikt sjabloon en server uit de configuratie niet bij een andere CA' {
+            $configPath = 'TestDrive:\CertPilot-adcs2.psd1'
+            Set-Content -Path $configPath -Value @(
+                "@{ Servers = @('WEB1'); CriticalDays = 7; WarningDays = 16; LogPath = 'logs'; ReportPath = 'rapporten'"
+                "   Adcs = @{ CertificationAuthority = 'DC1.certpilot.local\Lab-AD-CA'; Template = 'CertPilotWeb'; Server = '192.168.56.10' } }"
+            )
+            $null = $script:items[1] | Invoke-CPCertificateRenewal -ConfigurationPath $configPath -Provider Adcs -CertificationAuthority 'CA2\Andere-CA'
+            Should -Invoke Request-CPAdcsCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $CertificationAuthority -eq 'CA2\Andere-CA' -and -not $PesterBoundParameters.ContainsKey('Template') -and -not $PesterBoundParameters.ContainsKey('Server')
+            }
+        }
+
+        It 'geeft -Provider Acme voorrang op Provider Adcs in de configuratie' {
+            $configPath = 'TestDrive:\CertPilot-adcs3.psd1'
+            Set-Content -Path $configPath -Value @(
+                "@{ Servers = @('WEB1'); CriticalDays = 7; WarningDays = 16; LogPath = 'logs'; ReportPath = 'rapporten'; Provider = 'Adcs'"
+                "   Adcs = @{ CertificationAuthority = 'DC1\Lab-AD-CA' } }"
+            )
+            $null = $script:items[1] | Invoke-CPCertificateRenewal -ConfigurationPath $configPath -Provider Acme @settings
+            Should -Invoke Request-CPAcmeCertificate -ModuleName CertPilot -Times 1 -Exactly
+            Should -Invoke Request-CPAdcsCertificate -ModuleName CertPilot -Times 0
+        }
+
+        It 'zegt welke instelling ontbreekt zonder CA' {
+            { $script:items | Invoke-CPCertificateRenewal -Provider Adcs } |
+                Should -Throw -ExpectedMessage 'Er ontbreken instellingen om te vernieuwen met Adcs: -CertificationAuthority (Adcs.CertificationAuthority).*'
+        }
+
+        It 'gaat verder met het volgende certificaat als een AD CS-aanvraag mislukt' {
+            Mock Request-CPAdcsCertificate -ModuleName CertPilot -ParameterFilter { $DnsName[0] -like 'kritiek-01*' } {
+                throw 'AD CS-aanvraag voor kritiek-01.certpilot.local mislukt: de aanvraag 7 wacht op goedkeuring door een beheerder van de CA.'
+            }
+            $results = @($script:items | Invoke-CPCertificateRenewal -Provider Adcs -CertificationAuthority $authority -WarningAction SilentlyContinue)
+            $results.Result | Should -Be @('Aangevraagd', 'Mislukt', 'Aangevraagd')
+            $results[1].Message | Should -BeLike '*wacht op goedkeuring*'
+        }
+    }
+
     It 'verandert niets met -WhatIf, maar toont wat er zou gebeuren' {
         $results = @($script:items | Invoke-CPCertificateRenewal @settings -WhatIf)
         $results.Result | Should -Be @('Gesimuleerd', 'Gesimuleerd', 'Gesimuleerd')

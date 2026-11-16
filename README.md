@@ -53,7 +53,8 @@ Wie de functies niet wil kennen, gebruikt het menu `Start-CPInteractive`.
 | Beheer-pc | De servers in `TrustedHosts` als je ze met een IP-adres aanspreekt |
 | Servers | PowerShell remoting (WinRM), IIS met de module `IISAdministration` |
 | Account | Adminrechten op de servers, en het recht om TXT-records te maken op de DNS-server (bijvoorbeeld lid van DnsAdmins) |
-| CA | Een CA die ACME spreekt, zoals [step-ca](https://smallstep.com/docs/step-ca/). Het root-certificaat moet vertrouwd zijn op de beheer-pc en op de servers. |
+| CA | Een CA die ACME spreekt, zoals [step-ca](https://smallstep.com/docs/step-ca/), of een AD CS Enterprise CA. Het root-certificaat moet vertrouwd zijn op de servers; bij ACME ook op de beheer-pc. |
+| AD CS | Alleen voor de provider `Adcs`: PowerShell remoting naar de CA-server, en een account met het recht *Enroll* op het sjabloon |
 | DNS | Een Windows DNS-server voor de zone van de certificaten |
 
 Inventaris, status en rapport werken ook zonder Posh-ACME, CA of DNS-server.
@@ -211,8 +212,8 @@ CertPilot\
   CertPilot.psm1        laadt alle .ps1-bestanden uit de mappen hieronder
   Public\               de publieke functies, een per bestand
   Private\              interne hulpfuncties, een per bestand
-  Providers\            waar certificaten vandaan komen (Acme.ps1)
-  Targets\              waar certificaten naartoe gaan (IIS.ps1)
+  Providers\            waar certificaten vandaan komen (Acme.ps1, Adcs.ps1)
+  Targets\              waar certificaten naartoe gaan (IIS.ps1, RDP.ps1)
   Config\               CertPilot.example.psd1, en je eigen CertPilot.psd1
 Tests\
   Unit\                 Pester-tests met mocks, draaien overal en in CI
@@ -225,6 +226,8 @@ docs\                   leerlogboek en designverslag
 ### Een provider of target toevoegen
 
 Een **provider** levert een certificaat. Ze heeft een functie `Request-CP<Naam>Certificate` met minstens `-DnsName`, en geeft een object van het type `CertPilot.IssuedCertificate` terug, met onder meer `Thumbprint`, `NotAfter`, `PfxPath` en `PfxPassword`.
+
+Er zijn twee providers: `Acme` (bijvoorbeeld step-ca, met DNS-01 of HTTP-01) en `Adcs` (een AD CS Enterprise CA, met een certificaatsjabloon). `Invoke-CPCertificateRenewal` kiest met `-Provider`, anders met `Provider` in de configuratie, en anders `Acme`. Zie het blok `Adcs` in `CertPilot.example.psd1`.
 
 Een **target** is een soort doel waarop een certificaat geïnstalleerd wordt. Het heeft twee vaste functies, die werken in een bestaande sessie naar de server:
 

@@ -40,7 +40,7 @@ function Import-CPConfiguration {
 
     $requiredKeys = 'Servers', 'CriticalDays', 'WarningDays', 'LogPath', 'ReportPath'
     # Optioneel: alleen nodig om te vernieuwen, niet om te inventariseren.
-    $optionalKeys = @('Acme', 'Notification', 'Discovery')
+    $optionalKeys = @('Provider', 'Acme', 'Adcs', 'Notification', 'Discovery')
     $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
     foreach ($key in $requiredKeys) {
@@ -160,6 +160,64 @@ function Import-CPConfiguration {
                     DnsZone      = $data.Acme.DnsZone
                     DnsServer    = $data.Acme.DnsServer
                 }
+            }
+        }
+    }
+
+    # Optioneel: AD CS als CA, met de configuratiestring van de CA.
+    $adcs = $null
+    if ($data.ContainsKey('Adcs')) {
+        $adcsKeys = 'CertificationAuthority', 'Template', 'Server'
+        if ($data.Adcs -isnot [hashtable]) {
+            $problems.Add('Adcs moet een blok @{ ... } zijn met CertificationAuthority, en eventueel Template en Server.')
+        }
+        else {
+            $adcsValid = $true
+            $authority = $data.Adcs.CertificationAuthority
+            if (-not $data.Adcs.ContainsKey('CertificationAuthority')) {
+                $problems.Add('Adcs.CertificationAuthority ontbreekt in de configuratie.')
+                $adcsValid = $false
+            }
+            elseif ($authority -isnot [string] -or $authority -notmatch '^[^\\]+\\[^\\]+$') {
+                $problems.Add(('Adcs.CertificationAuthority moet <server>\<naam van de CA> zijn, maar is "{0}".' -f $authority))
+                $adcsValid = $false
+            }
+            foreach ($key in 'Template', 'Server') {
+                $value = $data.Adcs[$key]
+                if ($data.Adcs.ContainsKey($key) -and ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value))) {
+                    $problems.Add(('Adcs.{0} moet een niet-lege tekst zijn.' -f $key))
+                    $adcsValid = $false
+                }
+            }
+            foreach ($key in $data.Adcs.Keys) {
+                if ($key -notin $adcsKeys) {
+                    Write-Warning ('Onbekende sleutel Adcs.{0} in {1} wordt genegeerd.' -f $key, $fullPath)
+                }
+            }
+            if ($adcsValid) {
+                $adcs = [PSCustomObject]@{
+                    CertificationAuthority = $authority
+                    Template               = if ($data.Adcs.Template) { $data.Adcs.Template } else { 'WebServer' }
+                    Server                 = if ($data.Adcs.Server) { $data.Adcs.Server } else { $authority.Split('\')[0] }
+                }
+            }
+        }
+    }
+
+    # Optioneel: welke CA Invoke-CPCertificateRenewal gebruikt. Zonder: Acme.
+    $provider = 'Acme'
+    if ($data.ContainsKey('Provider')) {
+        $providerValues = 'Acme', 'Adcs'
+        if ($data.Provider -notin $providerValues) {
+            $problems.Add(('Provider moet {0} zijn, maar is "{1}".' -f ($providerValues -join ' of '), $data.Provider))
+        }
+        else {
+            $provider = $data.Provider
+            if ($provider -eq 'Adcs' -and -not $data.ContainsKey('Adcs')) {
+                $problems.Add('Provider Adcs heeft een blok Adcs nodig, met CertificationAuthority.')
+            }
+            elseif ($provider -eq 'Acme' -and -not $data.ContainsKey('Acme')) {
+                $problems.Add('Provider Acme heeft een blok Acme nodig, met DirectoryUrl.')
             }
         }
     }
@@ -291,7 +349,9 @@ function Import-CPConfiguration {
         WarningDays  = $data.WarningDays
         LogPath      = $resolvedPaths.LogPath
         ReportPath   = $resolvedPaths.ReportPath
+        Provider     = $provider
         Acme         = $acme
+        Adcs         = $adcs
         Notification = $notification
         Discovery    = $discovery
     }

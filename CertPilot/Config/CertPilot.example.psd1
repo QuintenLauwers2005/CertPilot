@@ -38,6 +38,22 @@
         DnsServer    = '192.168.56.10'
     }
 
+    # Optioneel: AD CS als tweede CA. Provider kiest welke CA Invoke-CPCertificateRenewal
+    # gebruikt: Acme (de standaard) of Adcs. Ook met -Provider bij Invoke-CPCertificateRenewal.
+    #
+    # CertificationAuthority: de configuratiestring <server>\<naam van de CA>, zoals
+    # Initialize-CPLabAdcs.ps1 die toont. Template: het certificaatsjabloon, standaard
+    # WebServer. Server: waar certreq draait (de CA-server), standaard de server uit
+    # CertificationAuthority; geef het IP-adres als deze pc die naam niet kent.
+    # Het account (-Credential) heeft het recht Enroll op het sjabloon nodig.
+    #
+    # Provider     = 'Adcs'
+    # Adcs         = @{
+    #     CertificationAuthority = 'DC1.certpilot.local\CertPilot-Lab-AD-CA'
+    #     Template               = 'WebServer'
+    #     Server                 = '192.168.56.10'
+    # }
+
     # Optioneel: wat Find-CPTlsEndpoint (en keuze 5 in Start-CPInteractive) scant als je
     # geen bron opgeeft. ZoneName en DnsServer: elke naam met een A-record in de zone,
     # met het adres uit de zone en de naam als SNI. Subnet: IPv4-bereiken, samen hoogstens
