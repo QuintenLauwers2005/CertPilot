@@ -29,8 +29,10 @@ function Install-CPCertificate {
         Een account met adminrechten op de servers.
 
     .PARAMETER Target
-        Het soort doel. Voorlopig alleen IIS. Een nieuw doel is een bestand in
-        Targets met de functies Get-CP<Doel>Binding en Set-CP<Doel>Binding.
+        De doelen die omgezet worden: IIS en RDP. Standaard beide: elke binding die
+        het oude certificaat gebruikt, wordt omgezet, of het nu een IIS-site is of
+        Remote Desktop. Een nieuw doel is een bestand in Targets met de functies
+        Get-CP<Doel>Binding en Set-CP<Doel>Binding.
 
     .PARAMETER RemoveOldCertificate
         Verwijdert het oude certificaat als geen binding het nog gebruikt.
@@ -55,11 +57,17 @@ function Install-CPCertificate {
 
         Toont alleen de certificaten waarbij iets misging.
 
+    .EXAMPLE
+        $nieuw | Install-CPCertificate -Credential $cred -Target RDP
+
+        Zet alleen Remote Desktop om naar het nieuwe certificaat, en laat de IIS-sites ongemoeid.
+
     .OUTPUTS
         CertPilot.InstallResult, een per aangevraagd certificaat.
 
     .NOTES
-        Vereist op de servers PowerShell remoting, adminrechten en IISAdministration.
+        Vereist op de servers PowerShell remoting en adminrechten; voor IIS ook de module
+        IISAdministration. Voor RDP krijgt NETWORK SERVICE leesrecht op de private sleutel.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType('CertPilot.InstallResult')]
@@ -71,16 +79,30 @@ function Install-CPCertificate {
         [System.Management.Automation.Credential()]
         $Credential = [System.Management.Automation.PSCredential]::Empty,
 
-        [ValidateSet('IIS')]
-        [string]$Target = 'IIS',
+        [ValidateSet('IIS', 'RDP')]
+        [string[]]$Target = @('IIS', 'RDP'),
 
         [switch]$RemoveOldCertificate
     )
 
     begin {
-        $getBinding = 'Get-CP{0}Binding' -f $Target
-        $setBinding = 'Set-CP{0}Binding' -f $Target
+        $targets = @($Target | Select-Object -Unique)
         $items = New-Object -TypeName 'System.Collections.Generic.List[object]'
+
+        # Zet de bindings van de opgegeven doelen om, van het ene certificaat naar het andere.
+        $switchTargets = {
+            param($session, [string[]]$names, $from, $to)
+            foreach ($name in $names) {
+                & ('Set-CP{0}Binding' -f $name) -Session $session -OldThumbprint $from -NewThumbprint $to -Confirm:$false
+            }
+        }
+        # Alle bindings van alle doelen die dit certificaat nog gebruiken.
+        $findBindings = {
+            param($session, $thumbprint)
+            foreach ($name in $targets) {
+                & ('Get-CP{0}Binding' -f $name) -Session $session -Thumbprint $thumbprint
+            }
+        }
     }
 
     process {
@@ -156,8 +178,35 @@ function Install-CPCertificate {
                         $imported = $true
                         Write-CPLog -Level Info -Message ('{0}: certificaat {1} geimporteerd, met {2} tussenliggende CA' -f $computerName, $certificate.Thumbprint, $intermediateCount)
 
-                        # 2. Bindings omzetten, via de vaste functie van de target.
-                        $changed = @(& $setBinding -Session $session -OldThumbprint $item.OldThumbprint -NewThumbprint $certificate.Thumbprint -Confirm:$false)
+                        # 2. Bindings omzetten, doel per doel, via de vaste functie van elke target.
+                        # Mislukt een doel, dan gaan de doelen die al omgezet waren, terug.
+                        $changed = New-Object -TypeName 'System.Collections.Generic.List[object]'
+                        $switched = New-Object -TypeName 'System.Collections.Generic.List[string]'
+                        foreach ($name in $targets) {
+                            try {
+                                $fromTarget = @(& $switchTargets $session @($name) $item.OldThumbprint $certificate.Thumbprint)
+                            }
+                            catch {
+                                $reason = $_.Exception.Message
+                                if ($switched.Count -gt 0) {
+                                    try {
+                                        $null = & $switchTargets $session $switched.ToArray() $certificate.Thumbprint $item.OldThumbprint
+                                        $reason += ('; {0} teruggezet naar {1}' -f ($switched -join ', '), $item.OldThumbprint)
+                                    }
+                                    catch {
+                                        $reason += ('; terugzetten van {0} mislukte ook: {1}. Controleer de bindings met de hand.' -f ($switched -join ', '), $_.Exception.Message)
+                                    }
+                                }
+                                throw ('{0}: {1}' -f $name, $reason)
+                            }
+                            if ($fromTarget.Count -gt 0) {
+                                $switched.Add($name)
+                                foreach ($binding in $fromTarget) {
+                                    $changed.Add($binding)
+                                }
+                            }
+                        }
+                        $changed = $changed.ToArray()
                         $result.Bindings = [string[]]@($changed | ForEach-Object { '{0} ({1})' -f $_.SiteName, $_.BindingInformation })
 
                         if ($changed.Count -eq 0) {
@@ -173,7 +222,7 @@ function Install-CPCertificate {
                                         '{0} toont {1}{2}' -f $_.BindingInformation, $(if ($_.Seen) { $_.Seen } else { 'geen certificaat' }), $(if ($_.Problem) { " ($($_.Problem))" })
                                     }) -join '; '
                                 try {
-                                    $null = & $setBinding -Session $session -OldThumbprint $certificate.Thumbprint -NewThumbprint $item.OldThumbprint -Confirm:$false
+                                    $null = & $switchTargets $session $switched.ToArray() $certificate.Thumbprint $item.OldThumbprint
                                 }
                                 catch {
                                     throw ('Controle mislukt ({0}), en terugzetten naar {1} mislukte ook: {2}. Controleer de bindings met de hand.' -f $details, $item.OldThumbprint, $_.Exception.Message)
@@ -184,7 +233,7 @@ function Install-CPCertificate {
 
                             # 4. Oud certificaat opruimen, alleen als geen binding het nog gebruikt.
                             if ($RemoveOldCertificate) {
-                                $stillUsed = @(& $getBinding -Session $session -Thumbprint $item.OldThumbprint)
+                                $stillUsed = @(& $findBindings $session $item.OldThumbprint)
                                 if ($stillUsed.Count -eq 0) {
                                     $result.OldCertificateRemoved = Remove-CPRemoteCertificate -Session $session -Thumbprint $item.OldThumbprint -Confirm:$false
                                 }
@@ -207,7 +256,7 @@ function Install-CPCertificate {
                         # Alleen als geen binding het gebruikt, bijvoorbeeld als ook het terugzetten mislukte.
                         if ($imported) {
                             try {
-                                $usedBy = @(& $getBinding -Session $session -Thumbprint $certificate.Thumbprint)
+                                $usedBy = @(& $findBindings $session $certificate.Thumbprint)
                                 if ($usedBy.Count -eq 0) {
                                     $result.NewCertificateRemoved = Remove-CPRemoteCertificate -Session $session -Thumbprint $certificate.Thumbprint -Confirm:$false
                                     $message += '; het nieuwe certificaat is weer verwijderd'

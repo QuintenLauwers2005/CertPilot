@@ -231,7 +231,7 @@ Een **target** is een soort doel waarop een certificaat geïnstalleerd wordt. He
 - `Get-CP<Naam>Binding -Session <sessie> [-Thumbprint <thumbprint>]`
 - `Set-CP<Naam>Binding -Session <sessie> -OldThumbprint <oud> -NewThumbprint <nieuw>`
 
-Importeren, controleren met TLS en het oude certificaat opruimen doet `Install-CPCertificate` voor elk doel. Een nieuw doel voeg je toe aan `-Target` van `Install-CPCertificate`. De afspraken staan ook bovenaan `Providers\Acme.ps1` en `Targets\IIS.ps1`.
+Er zijn twee targets: `IIS` en `RDP` (Remote Desktop). Importeren, controleren met TLS en het oude certificaat opruimen doet `Install-CPCertificate` voor elk doel. Standaard zet het elke binding om die het oude certificaat gebruikt, in alle targets; met `-Target` beperk je dat. Een nieuw doel voeg je toe aan de lijst van `-Target` van `Install-CPCertificate`. De afspraken staan ook bovenaan `Providers\Acme.ps1` en `Targets\IIS.ps1`.
 
 ## Tests
 

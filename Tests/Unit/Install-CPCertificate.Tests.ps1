@@ -48,6 +48,9 @@ Describe 'Install-CPCertificate' {
         Mock Test-CPRemoteTlsCertificate -ModuleName CertPilot { $script:steps.Add('verify'); $script:mismatches }
         Mock Get-CPIisBinding -ModuleName CertPilot { $script:steps.Add('get'); $script:stillUsed }
         Mock Remove-CPRemoteCertificate -ModuleName CertPilot { $script:steps.Add('remove'); $true }
+        # RDP gebruikt het oude certificaat standaard niet.
+        Mock Set-CPRdpBinding -ModuleName CertPilot { }
+        Mock Get-CPRdpBinding -ModuleName CertPilot { }
     }
 
     It 'is een publieke functie met help en voorbeelden' {
@@ -160,7 +163,7 @@ Describe 'Install-CPCertificate' {
             Mock Set-CPIisBinding -ModuleName CertPilot { $script:steps.Add('set mislukt'); throw 'CommitChanges mislukt' }
             $result = New-RenewalResult | Install-CPCertificate -WarningAction SilentlyContinue
             $script:steps | Should -Be @('session WEB1', 'import B', 'set mislukt', 'get', 'remove', 'close')
-            $result.Message | Should -Be 'CommitChanges mislukt; het nieuwe certificaat is weer verwijderd'
+            $result.Message | Should -Be 'IIS: CommitChanges mislukt; het nieuwe certificaat is weer verwijderd'
             $result.NewCertificateRemoved | Should -BeTrue
         }
 
@@ -227,6 +230,73 @@ Describe 'Install-CPCertificate' {
             $inputErrors | Should -HaveCount 1
             "$inputErrors" | Should -BeLike '*Verwacht een CertPilot.RenewalResult*'
             $results | Should -HaveCount 1
+        }
+    }
+
+    Context 'meerdere targets' {
+        BeforeEach {
+            function New-RdpBinding([string]$Thumbprint) {
+                [PSCustomObject]@{ PSTypeName = 'CertPilot.Binding'; SiteName = 'RDP'; Protocol = 'rdp'; BindingInformation = '*:3389:'; Address = '*'; Port = 3389; HostName = ''; Thumbprint = $Thumbprint }
+            }
+        }
+
+        It 'zet ook RDP om als het het oude certificaat gebruikt, en controleert beide' {
+            Mock Set-CPRdpBinding -ModuleName CertPilot {
+                $script:steps.Add("rdp $($OldThumbprint.Substring(0,1))->$($NewThumbprint.Substring(0,1))")
+                New-RdpBinding -Thumbprint $NewThumbprint
+            }
+            $result = New-RenewalResult | Install-CPCertificate
+            $script:steps | Should -Be @('session WEB1', 'import B', 'set A->B', 'rdp A->B', 'verify', 'close')
+            $result.Bindings | Should -Be @('kritiek-01 (*:443:kritiek-01.certpilot.local)', 'RDP (*:3389:)')
+            $result.Message | Should -Be '2 binding(s) omgezet'
+            Should -Invoke Test-CPRemoteTlsCertificate -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Binding.Count -eq 2 -and $Binding[1].Protocol -eq 'rdp' }
+        }
+
+        It 'zet alleen RDP om met -Target RDP' {
+            Mock Set-CPRdpBinding -ModuleName CertPilot { New-RdpBinding -Thumbprint $NewThumbprint }
+            $result = New-RenewalResult | Install-CPCertificate -Target RDP
+            Should -Invoke Set-CPIisBinding -ModuleName CertPilot -Times 0
+            $result.Bindings | Should -Be @('RDP (*:3389:)')
+        }
+
+        It 'zet IIS terug als RDP daarna mislukt' {
+            Mock Set-CPRdpBinding -ModuleName CertPilot { $script:steps.Add('rdp mislukt'); throw 'Invalid parameter' }
+            $result = New-RenewalResult | Install-CPCertificate -WarningAction SilentlyContinue
+            $script:steps | Should -Be @('session WEB1', 'import B', 'set A->B', 'rdp mislukt', 'set B->A', 'get', 'remove', 'close')
+            $result.Result | Should -Be 'Mislukt'
+            $result.Message | Should -Be ("RDP: Invalid parameter; IIS teruggezet naar $($script:oldThumbprint); het nieuwe certificaat is weer verwijderd")
+        }
+
+        It 'meldt het als ook het terugzetten van IIS mislukt' {
+            Mock Set-CPRdpBinding -ModuleName CertPilot { throw 'Invalid parameter' }
+            Mock Set-CPIisBinding -ModuleName CertPilot -ParameterFilter { $NewThumbprint -eq $script:oldThumbprint } { throw 'IIS antwoordt niet' }
+            $result = New-RenewalResult | Install-CPCertificate -WarningAction SilentlyContinue
+            $result.Message | Should -BeLike 'RDP: Invalid parameter; terugzetten van IIS mislukte ook: IIS antwoordt niet. Controleer de bindings met de hand.*'
+        }
+
+        It 'rollback na een mislukte controle zet beide targets terug' {
+            Mock Set-CPRdpBinding -ModuleName CertPilot {
+                $script:steps.Add("rdp $($OldThumbprint.Substring(0,1))->$($NewThumbprint.Substring(0,1))")
+                New-RdpBinding -Thumbprint $NewThumbprint
+            }
+            $script:mismatches = @([PSCustomObject]@{ BindingInformation = '*:3389:'; Seen = $null; Problem = 'RDP weigert TLS' })
+            $result = New-RenewalResult | Install-CPCertificate -WarningAction SilentlyContinue
+            $script:steps | Should -Be @('session WEB1', 'import B', 'set A->B', 'rdp A->B', 'verify', 'set B->A', 'rdp B->A', 'get', 'remove', 'close')
+            $result.Message | Should -BeLike 'Controle mislukt, bindings teruggezet*: *:3389: toont geen certificaat (RDP weigert TLS)*'
+        }
+
+        It 'laat het oude certificaat staan als RDP het nog gebruikt' {
+            Mock Get-CPRdpBinding -ModuleName CertPilot -ParameterFilter { $Thumbprint -eq $script:oldThumbprint } { New-RdpBinding -Thumbprint $script:oldThumbprint }
+            $result = New-RenewalResult | Install-CPCertificate -Target IIS, RDP -RemoveOldCertificate
+            $script:steps | Should -Not -Contain 'remove'
+            $result.OldCertificateRemoved | Should -BeFalse
+        }
+
+        It 'kijkt met -Target IIS alleen naar IIS om het oude certificaat te verwijderen' {
+            Mock Get-CPRdpBinding -ModuleName CertPilot { New-RdpBinding -Thumbprint $script:oldThumbprint }
+            $result = New-RenewalResult | Install-CPCertificate -Target IIS -RemoveOldCertificate
+            Should -Invoke Get-CPRdpBinding -ModuleName CertPilot -Times 0
+            $result.OldCertificateRemoved | Should -BeTrue
         }
     }
 

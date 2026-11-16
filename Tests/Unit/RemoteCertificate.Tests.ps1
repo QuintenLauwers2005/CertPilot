@@ -64,6 +64,72 @@ Describe 'Test-CPRemoteTlsCertificate' {
         $mismatch[0].Problem | Should -Not -BeNullOrEmpty
     }
 
+    Context 'een RDP-binding, met het echte scriptblok' {
+        BeforeAll {
+            # Een RDP-server op localhost: leest de aanvraag van 19 bytes, antwoordt met
+            # RDP_NEG_RSP (Reply 2) of RDP_NEG_FAILURE (Reply 3), en doet bij 2 de handshake.
+            function Start-RdpServer {
+                param($Certificate, [byte]$Reply)
+                $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+                $listener.Start()
+                $shell = [powershell]::Create().AddScript({
+                        param($listener, $certificate, $reply)
+                        $client = $listener.AcceptTcpClient()
+                        try {
+                            $stream = $client.GetStream()
+                            $request = [byte[]]::new(19)
+                            $received = 0
+                            while ($received -lt 19) { $received += $stream.Read($request, $received, 19 - $received) }
+                            [byte[]]$response = 0x03, 0x00, 0x00, 0x13, 0x0E, 0xD0, 0x00, 0x00, 0x12, 0x34, 0x00, $reply, 0x00, 0x08, 0x00, 0x02, 0x00, 0x00, 0x00
+                            $stream.Write($response, 0, 19)
+                            if ($reply -eq 2) {
+                                $ssl = [System.Net.Security.SslStream]::new($stream, $false)
+                                $ssl.AuthenticateAsServer($certificate)
+                                Start-Sleep -Milliseconds 100
+                                $ssl.Dispose()
+                            }
+                            else { Start-Sleep -Milliseconds 100 }
+                        }
+                        catch { $null = $_ }
+                        finally { $client.Dispose() }
+                    }).AddArgument($listener).AddArgument($Certificate).AddArgument($Reply)
+                [PSCustomObject]@{ Listener = $listener; Shell = $shell; Handle = $shell.BeginInvoke(); Port = $listener.LocalEndpoint.Port }
+            }
+            function Stop-RdpServer($Server) {
+                $null = $Server.Handle.AsyncWaitHandle.WaitOne(5000)
+                $Server.Listener.Stop()
+                $Server.Shell.Dispose()
+            }
+
+            $key = [System.Security.Cryptography.RSA]::Create(2048)
+            $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+                'CN=WEB1.certpilot.local', $key, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            $temporary = $request.CreateSelfSigned((Get-Date).AddDays(-1), (Get-Date).AddDays(30))
+            $script:rdpCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($temporary.Export('Pfx'))
+        }
+
+        BeforeEach {
+            Mock Invoke-Command -RemoveParameterType Session { & $ScriptBlock @ArgumentList }
+        }
+
+        It 'stuurt eerst de RDP-aanvraag, en vindt dan het verwachte certificaat' {
+            $server = Start-RdpServer -Certificate $script:rdpCertificate -Reply 2
+            $binding = [PSCustomObject]@{ BindingInformation = "*:$($server.Port):"; Address = '*'; Port = $server.Port; HostName = ''; Protocol = 'rdp' }
+            $mismatch = @(Test-CPRemoteTlsCertificate -Session $session -Binding $binding -Thumbprint $script:rdpCertificate.Thumbprint)
+            Stop-RdpServer $server
+            $mismatch | Should -HaveCount 0
+        }
+
+        It 'meldt een RDP-server die TLS weigert' {
+            $server = Start-RdpServer -Certificate $script:rdpCertificate -Reply 3
+            $binding = [PSCustomObject]@{ BindingInformation = "*:$($server.Port):"; Address = '*'; Port = $server.Port; HostName = ''; Protocol = 'rdp' }
+            $mismatch = @(Test-CPRemoteTlsCertificate -Session $session -Binding $binding -Thumbprint $script:rdpCertificate.Thumbprint)
+            Stop-RdpServer $server
+            $mismatch | Should -HaveCount 1
+            $mismatch[0].Problem | Should -BeLike '*RDP weigert TLS*'
+        }
+    }
+
     It 'geeft niets terug als elke binding het verwachte certificaat toont' {
         Mock Invoke-Command -RemoveParameterType Session { }
         $binding = [PSCustomObject]@{ BindingInformation = '*:443:x'; Address = '*'; Port = 443; HostName = 'x' }
