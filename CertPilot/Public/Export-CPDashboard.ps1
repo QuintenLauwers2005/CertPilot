@@ -284,7 +284,7 @@ function Export-CPDashboard {
   th { background: var(--head); color: #fff; cursor: pointer; user-select: none; white-space: nowrap; }
   th.sorted-asc::after { content: " \25B2"; }
   th.sorted-desc::after { content: " \25BC"; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   td.status { font-weight: 600; }
   .wrap { overflow-x: auto; }
 </style>
@@ -375,7 +375,7 @@ function Export-CPDashboard {
                 $null = $html.AppendLine('<p class="empty">Nog geen automatische vernieuwing in het log.</p>')
             }
             else {
-                $null = $html.AppendLine('<div class="wrap"><table><thead><tr><th>Tijdstip</th><th>Certificaten</th><th>Te vernieuwen</th><th>Geinstalleerd</th><th>Mislukt</th></tr></thead><tbody>')
+                $null = $html.AppendLine('<div class="wrap"><table><thead><tr><th>Tijdstip</th><th class="num">Certificaten</th><th class="num">Te vernieuwen</th><th class="num">Geinstalleerd</th><th class="num">Mislukt</th></tr></thead><tbody>')
                 foreach ($run in $runs) {
                     $null = $html.AppendLine(('<tr><td>{0}</td><td class="num">{1}</td><td class="num">{2}</td><td class="num">{3}</td><td class="num{4}">{5}</td></tr>' -f
                             (& $encode $run.Time), $run.Total, $run.ToRenew, $run.Installed, $(if ($run.Failed -gt 0) { ' failed' } else { '' }), $run.Failed))
@@ -393,7 +393,7 @@ function Export-CPDashboard {
             $null = $html.AppendLine(('<option value="{0}">{0}</option>' -f $status))
         }
         $null = $html.AppendLine('</select></div>')
-        $null = $html.AppendLine('<div class="wrap"><table id="tabel"><thead><tr><th data-type="text">Server</th><th data-type="text">Certificaat</th><th data-type="text">Sites</th><th data-type="text">Uitgever</th><th data-type="num">Vervaldatum</th><th data-type="num">Dagen</th><th data-type="text">Status</th></tr></thead><tbody>')
+        $null = $html.AppendLine('<div class="wrap"><table id="tabel"><thead><tr><th data-type="text">Server</th><th data-type="text">Certificaat</th><th data-type="text">Sites</th><th data-type="text">Uitgever</th><th class="num" data-type="num">Vervaldatum</th><th class="num" data-type="num">Dagen</th><th data-type="text">Status</th></tr></thead><tbody>')
         foreach ($item in $sorted) {
             $sites = @($item.Sites) -join ', '
             $null = $html.AppendLine(('<tr class="status-{0}" data-status="{0}"><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td class="num" data-sort="{5}">{6}</td><td class="num" data-sort="{7}">{7}</td><td class="status">{0}</td></tr>' -f
@@ -414,7 +414,7 @@ function Export-CPDashboard {
             $null = $html.AppendLine(('<p class="meta">{0} eindpunt(en) met een certificaat gescand; {1} niet op een server uit de configuratie, {2} self-signed.</p>' -f
                     $scanned.Count, @($scanned | Where-Object { $_.InConfiguration -eq $false }).Count, @($scanned | Where-Object { $_.SelfSigned -eq $true }).Count))
             if ($attention.Count -gt 0) {
-                $null = $html.AppendLine('<div class="wrap"><table><thead><tr><th>Server</th><th>Adres</th><th>Poort</th><th>Certificaat</th><th>Uitgever</th><th>Dagen</th><th>Status</th><th>Opmerking</th></tr></thead><tbody>')
+                $null = $html.AppendLine('<div class="wrap"><table><thead><tr><th>Server</th><th>Adres</th><th class="num">Poort</th><th>Certificaat</th><th>Uitgever</th><th class="num">Dagen</th><th>Status</th><th>Opmerking</th></tr></thead><tbody>')
                 foreach ($endpoint in $attention) {
                     $remarks = @(
                         if ($endpoint.InConfiguration -eq $false) { 'niet in Servers' }

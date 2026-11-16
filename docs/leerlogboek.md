@@ -1348,3 +1348,33 @@ In deze update is Export-CPDashboard.ps1 toegevoegd: het genereert een lokaal HT
   - **Met `-WhatIf` toonde het dashboard een "What if"-melding per certificaat.** `ForEach-Object ComputerName` ondersteunt zelf ShouldProcess; een scriptblok (`ForEach-Object { $_.ComputerName }`) niet.
   - **PSScriptAnalyzer crashte één keer** met "Object reference not set to an instance of an object". Twee nieuwe uitvoeringen, en een per bestand, gaven 0 meldingen zonder fout.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+**Stap 2: drempels, trend, laatste uitvoeringen en scan**
+
+- **Datum:** 17 november 2026
+
+Het dashboard is uitgebreid met een tijdlijn die de CriticalDays- en WarningDays-drempels uit de configuratie toont, een trendgrafiek over de laatste 30 dagen op basis van de CSV-rapporten, een overzicht van de laatste 10 automatische vernieuwingen uit de logs (mislukkingen in het rood) en een optionele netwerkscan-sectie (-Scan) met aantallen en aandachtspunten zoals self-signed of niet-geconfigureerde eindpunten. Er zijn 13 nieuwe tests toegevoegd (inclusief codering van scanwaarden). De labtest bevestigt dat alle nieuwe secties correct worden gevuld met de verwachte data uit inventaris, logs en scan.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `$status \| Export-CPDashboard -Scan (Find-CPTlsEndpoint -Credential $cred)` | `certpilot-dashboard.html`, 19.375 bytes |
+| Tijdlijn | Lijnen op 7 en 16 dagen met legende; de balk van `waarschuwing-01` (7 dagen) eindigt op de eerste lijn |
+| Trend, 30 dagen | Staven voor 11, 12, 14, 15 en 16 november; geen rapport op 13 november |
+| Laatste automatische vernieuwingen | 10 uitvoeringen van 12/11 20:25 tot 16/11 23:43; 16/11 15:47:39 en 19:38:53 met 1 mislukt, in het rood; 13/11 11:18:40 met 0 certificaten |
+| Uit de netwerkscan | 16 eindpunten met een certificaat gescand, 0 niet op een server uit de configuratie, 9 self-signed |
+| Unit-tests | 534 geslaagd, 0 mislukt, codedekking 96,0%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **Geen nieuwe opslag voor de geschiedenis.** De trend komt uit de CSV-rapporten die `Export-CPReport` al schrijft (per dag het laatste), de uitvoeringen uit de regel "Automatische vernieuwing klaar" die `Invoke-CPAutoRenewal` al logt.
+  - **De trend leest ook CSV's met een puntkomma,** zoals `Export-CPReport -Delimiter ';'` ze maakt voor een Belgische Excel.
+  - **De drempels komen uit dezelfde plaats als bij de status** (`Get-CPExpiryThreshold`): parameter, configuratie, of 7 en 30. Een lijn buiten de tijdlijn valt weg.
+  - **De scan toont alleen wat aandacht vraagt:** eindpunten op servers die niet in `Servers` staan, en self-signed certificaten. Eindpunten zonder certificaat vallen weg.
+  - **Ook de waarden uit de scan worden HTML-gecodeerd:** daar komen ze van toestellen die CertPilot niet beheert.
+  - **De tests negeren een eigen `CertPilot.psd1` op de pc,** zodat ze niet afhangen van de echte logbestanden en rapporten.
+- **Vaststellingen:**
+  - **Het dashboard toont dingen die in de afzonderlijke rapporten niet opvallen:** de twee mislukte uitvoeringen van 16 november, en een uitvoering op 13 november met 0 certificaten die niet als mislukt telde. [aanvullen: oorzaak van de uitvoering met 0 certificaten]
+  - **De scan-sectie voegt in het labo weinig toe:** alle servers staan in de configuratie, en de 9 self-signed certificaten staan ook in de inventaris. Ze is bedoeld voor een netwerk met servers die CertPilot nog niet kent.
+- **Wat misliep:**
+  - **Een lege `LogPath` uit de configuratie gaf een fout** ("is not a valid value for the LogPath variable"): een parameter met `ValidateNotNullOrEmpty` mag ook binnen de functie geen lege waarde krijgen. Gevonden door de tests.
+  - **De koppen van kolommen met getallen stonden links, de getallen rechts.** Na de labotest rechts gezet.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
