@@ -1316,3 +1316,35 @@ De labtest van de automatische vernieuwing via de geplande taak met Provider = A
   - **Ik startte de taak voor de lab-reset:** "0 te vernieuwen".
   - **`Initialize-CPLab.ps1 -Reset` herkende alleen certificaten van `CertPilot-Lab-CA`.** Het AD CS-certificaat van `waarschuwing-02` zou zonder binding blijven staan. Gevonden voor de reset, en verbeterd.
 - **Bron:** Mijn eigen testuitvoer, logbestand van CertPilot, Claude Code.
+
+### Extra 8: een HTML-dashboard
+
+- **Datum:** 17 november 2026
+- **Waarom:** het rapport van `Export-CPReport` is een momentopname: één tabel per uitvoering. Een dashboard toont in één oogopslag wat aandacht vraagt, waar de certificaten vandaan komen, en (in stap 2) hoe dat over de tijd evolueert. In het designverslag stond het al als extra.
+
+**Stap 1: Export-CPDashboard**
+
+In deze update is Export-CPDashboard.ps1 toegevoegd: het genereert een lokaal HTML-dashboard (certpilot-dashboard.html) met status-tegels, een tijdlijn van certificaten die binnen 60 dagen vervallen, een verdeling per uitgever en een sorteerbare/filterbare tabel. Alle waarden worden HtmlEncode’d en het bestand bevat een strikte Content-Security-Policy zonder externe bronnen. CertPilot.psd1 exporteert de cmdlet en er zijn 16 nieuwe tests (inclusief XSS-bescherming). De labtest bevestigt een werkend dashboard met de verwachte statusverdeling, tijdlijn, uitgevers (AD CS, self-signed en intermediate) en interactieve tabel.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `Get-CPCertificateInventory -Credential $cred \| Test-CPCertificateExpiry \| Export-CPDashboard` | `CertPilot\reports\certpilot-dashboard.html`, 12.071 bytes |
+| Tegels | 0 Vervallen, 0 Kritiek, 2 Waarschuwing, 14 OK; "16 certificaten op 1 server(s)" |
+| Tijdlijn (60 dagen) | 7 certificaten, van `waarschuwing-01` (7 dagen) tot `ok-02` (59 dagen), gekleurd per status |
+| Per uitgever | Self-signed 9, `CertPilot-Lab-AD-CA` 6, `CertPilot-Lab-CA Intermediate CA` 1 |
+| Tabel in de browser | 16 rijen, meest dringende eerst; sorteren op een kolom (ook omgekeerd), zoeken en filteren op status werken |
+| Unit-tests | 521 geslaagd, 0 mislukt, codedekking 95,7%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **Eigen HTML in plaats van PSWriteHTML.** Geen module om te installeren, ook niet voor de geplande taak, en een bestand van 12 KB in plaats van ongeveer 2,7 MB (designtest 14). Sorteren en filteren doet een klein stuk JavaScript in het bestand zelf.
+  - **Een vaste bestandsnaam,** `certpilot-dashboard.html`, die bij elke uitvoering overschreven wordt: zo kan het als bladwijzer bewaard worden. De rapporten per uitvoering van `Export-CPReport` blijven ernaast bestaan.
+  - **Elke waarde uit een certificaat wordt HTML-gecodeerd.** Een naam in een certificaat kan van iemand anders komen, zeker bij de netwerkscan. Een test controleert dat `<script>` en `<img onerror=...>` als tekst verschijnen.
+  - **Een Content-Security-Policy die alles van buiten verbiedt,** als tweede verdediging: ook als er toch iets zou doorglippen, kan het dashboard niets laden of versturen.
+  - **De uitgever kort:** de CN van de CA, of `Self-signed` als uitgever en onderwerp gelijk zijn.
+- **Vaststellingen:**
+  - **De verdeling per uitgever toont de geschiedenis van het labo:** de 6 sites van de AD CS-test, het RDP-certificaat van step-ca, en de rest self-signed na de lab-reset.
+  - **`waarschuwing-03` en `-04` zijn `OK`** (20 en 27 dagen): hun namen komen van de oude drempel van 30 dagen, de huidige is 16.
+- **Wat misliep:**
+  - **Met `-WhatIf` toonde het dashboard een "What if"-melding per certificaat.** `ForEach-Object ComputerName` ondersteunt zelf ShouldProcess; een scriptblok (`ForEach-Object { $_.ComputerName }`) niet.
+  - **PSScriptAnalyzer crashte één keer** met "Object reference not set to an instance of an object". Twee nieuwe uitvoeringen, en een per bestand, gaven 0 meldingen zonder fout.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
