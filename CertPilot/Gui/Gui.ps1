@@ -8,12 +8,21 @@
 #
 # De toestand van het venster staat in $script:CPGui. De event handlers lopen pas als
 # Initialize-CPGui al klaar is, en vinden daar de controls, de inventaris en de lopende taak.
+#
+# Vernieuwen gebeurt zoals keuze 3 van het menu: eerst een bevestiging, dan aanvragen
+# (Invoke-CPCertificateRenewal) en installeren (Install-CPCertificate), en daarna een
+# nieuwe inventaris. Zolang een vernieuwing loopt, kan het venster niet sluiten.
+
+# De statussen die keuze 3 van het menu vernieuwt.
+$script:CPGuiRenewable = @('Waarschuwing', 'Kritiek', 'Vervallen')
 
 # Elk element uit CertPilot.xaml dat de code gebruikt.
 $script:CPGuiControlNames = @(
     'SubtitleText', 'StatusText', 'Progress', 'Tabs', 'InventoryTab', 'LogTab',
     'TileVervallen', 'TileKritiek', 'TileWaarschuwing', 'TileOK', 'TileTotaal',
     'SearchBox', 'ReloadButton', 'DashboardButton', 'WarningPanel', 'WarningText', 'InventoryGrid',
+    'ResultPanel', 'ResultTitle', 'ResultText', 'ResultCloseButton',
+    'SelectAttentionButton', 'ClearSelectionButton', 'RenewButton',
     'LogPathText', 'LogBox', 'LogReloadButton'
 )
 
@@ -24,8 +33,8 @@ function ConvertTo-CPGuiRow {
     .DESCRIPTION
         De rij bevat alleen tekst en getallen, in de vorm waarin de tabel ze toont.
         De naam is de eerste DNS-naam, anders de CN uit het onderwerp. StatusOrder
-        sorteert de status van ernstig naar OK. Item is het oorspronkelijke object,
-        voor de functies die erna komen.
+        sorteert de status van ernstig naar OK. Selected is het vinkje in de tabel.
+        Item is het oorspronkelijke object, voor de functies die erna komen.
     .PARAMETER InputObject
         Een item met Status, van Test-CPCertificateExpiry.
     #>
@@ -56,6 +65,7 @@ function ConvertTo-CPGuiRow {
 
         [PSCustomObject]@{
             PSTypeName    = 'CertPilot.GuiRow'
+            Selected      = $false
             Status        = [string]$InputObject.Status
             StatusOrder   = $order
             Name          = $name
@@ -254,6 +264,20 @@ function Initialize-CPGui {
     $controls.DashboardButton.Add_Click({ Invoke-CPGuiDashboard })
     $controls.SearchBox.Add_TextChanged({ $script:CPGui.View.Refresh() })
     $controls.LogReloadButton.Add_Click({ Show-CPGuiLog })
+    $controls.SelectAttentionButton.Add_Click({ Select-CPGuiRow -Status $script:CPGuiRenewable })
+    $controls.ClearSelectionButton.Add_Click({ Select-CPGuiRow -None })
+    $controls.RenewButton.Add_Click({ Invoke-CPGuiRenewal })
+    $controls.ResultCloseButton.Add_Click({ $script:CPGui.Controls.ResultPanel.Visibility = 'Collapsed' })
+    # Een vinkje in de tabel: Checked en Unchecked komen van de CheckBox in de rij.
+    $onCheck = {
+        # $args[1] is de RoutedEventArgs; de bron is de CheckBox, met de rij als DataContext.
+        $checkBox = $args[1].OriginalSource
+        if ($checkBox -is [System.Windows.Controls.CheckBox] -and $checkBox.DataContext.PSObject.Properties['Selected']) {
+            Select-CPGuiRow -Row $checkBox.DataContext -Selected ([bool]$checkBox.IsChecked)
+        }
+    }
+    $controls.InventoryGrid.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [System.Windows.RoutedEventHandler]$onCheck)
+    $controls.InventoryGrid.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [System.Windows.RoutedEventHandler]$onCheck)
     # SelectionChanged komt ook van de tabel binnen het tabblad; alleen de tabbladen zelf tellen.
     $controls.Tabs.Add_SelectionChanged({
             # $args[0] is de TabControl, $args[1] de SelectionChangedEventArgs.
@@ -269,6 +293,12 @@ function Initialize-CPGui {
             }
         })
     $Window.Add_ContentRendered({ Invoke-CPGuiInventory })
+    $Window.Add_Closing({
+            # $args[1] is de CancelEventArgs.
+            if (-not (Test-CPGuiCanClose)) {
+                $args[1].Cancel = $true
+            }
+        })
     $Window.Add_Closed({ Stop-CPGuiJob })
 
     Show-CPGuiStatus -Busy $false -Message 'Klaar.'
@@ -281,7 +311,7 @@ function Show-CPGuiStatus {
     .PARAMETER Busy
         Of er een taak loopt. Dan zijn de knoppen uitgeschakeld.
     .PARAMETER Message
-        Het bericht in de statusbalk.
+        Het bericht in de statusbalk. Zonder deze parameter blijft het bericht staan.
     #>
     [CmdletBinding()]
     [OutputType([void])]
@@ -290,16 +320,24 @@ function Show-CPGuiStatus {
         [bool]$Busy,
 
         [AllowEmptyString()]
-        [string]$Message = ''
+        [string]$Message
     )
 
     $controls = $script:CPGui.Controls
     $script:CPGui.Busy = $Busy
+    $hasItems = @($script:CPGui.Items).Count -gt 0
+    $selected = @($script:CPGui.Rows | Where-Object { $_.Selected }).Count
     $controls.Progress.Visibility = if ($Busy) { 'Visible' } else { 'Collapsed' }
     $controls.ReloadButton.IsEnabled = -not $Busy
-    # Het dashboard heeft een inventaris nodig.
-    $controls.DashboardButton.IsEnabled = (-not $Busy) -and @($script:CPGui.Items).Count -gt 0
-    $controls.StatusText.Text = $Message
+    # Het dashboard en de selectie hebben een inventaris nodig.
+    $controls.DashboardButton.IsEnabled = (-not $Busy) -and $hasItems
+    $controls.SelectAttentionButton.IsEnabled = (-not $Busy) -and $hasItems
+    $controls.ClearSelectionButton.IsEnabled = (-not $Busy) -and $selected -gt 0
+    $controls.RenewButton.IsEnabled = (-not $Busy) -and $selected -gt 0
+    $controls.RenewButton.Content = if ($selected -gt 0) { 'Geselecteerde vernieuwen ({0})' -f $selected } else { 'Geselecteerde vernieuwen' }
+    if ($PSBoundParameters.ContainsKey('Message')) {
+        $controls.StatusText.Text = $Message
+    }
 }
 
 function Show-CPGuiInventory {
@@ -382,6 +420,11 @@ function Invoke-CPGuiJob {
         De parameters voor het scriptblok.
     .PARAMETER OnComplete
         Wordt aangeroepen met twee argumenten: het resultaat en de berichten.
+    .PARAMETER Kind
+        Het soort taak. Een taak van het soort Renewal houdt het venster open.
+    .PARAMETER Progress
+        Een gesynchroniseerde hashtable. Wat de taak in Progress.Text zet, verschijnt
+        in de statusbalk zolang ze loopt.
     #>
     [CmdletBinding()]
     [OutputType([void])]
@@ -392,7 +435,12 @@ function Invoke-CPGuiJob {
         [hashtable]$Parameters = @{},
 
         [Parameter(Mandatory)]
-        [scriptblock]$OnComplete
+        [scriptblock]$OnComplete,
+
+        [ValidateSet('Read', 'Renewal')]
+        [string]$Kind = 'Read',
+
+        [hashtable]$Progress
     )
 
     $sessionState = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
@@ -409,6 +457,8 @@ function Invoke-CPGuiJob {
         Handle     = $powershell.BeginInvoke()
         OnComplete = $OnComplete
         Timer      = $timer
+        Kind       = $Kind
+        Progress   = $Progress
     }
     $timer.Start()
 }
@@ -426,7 +476,13 @@ function Complete-CPGuiJob {
     param()
 
     $job = $script:CPGui.Job
-    if (-not $job -or -not $job.Handle.IsCompleted) {
+    if (-not $job) {
+        return
+    }
+    if (-not $job.Handle.IsCompleted) {
+        if ($job.Progress -and $job.Progress.Text -and $script:CPGui.Controls) {
+            $script:CPGui.Controls.StatusText.Text = $job.Progress.Text
+        }
         return
     }
     $job.Timer.Stop()
@@ -457,7 +513,8 @@ function Stop-CPGuiJob {
     .SYNOPSIS
         Stopt een taak die nog loopt, als het venster sluit.
     .DESCRIPTION
-        In stap 1 doen de taken alleen lezen (inventaris, dashboard), dus stoppen is veilig.
+        Alleen taken die lezen (inventaris, dashboard) kunnen zo gestopt worden:
+        Test-CPGuiCanClose houdt het venster open zolang er een vernieuwing loopt.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Stopt alleen een runspace van het eigen venster.')]
@@ -548,5 +605,268 @@ function Invoke-CPGuiDashboard {
         else {
             Show-CPGuiStatus -Busy $false -Message ('Het dashboard werd niet geschreven: {0}' -f (@($messages) -join ' '))
         }
+    }
+}
+
+function Select-CPGuiRow {
+    <#
+    .SYNOPSIS
+        Zet vinkjes in de tabel, en past de knoppen aan het aantal geselecteerde rijen aan.
+    .PARAMETER Row
+        Een rij waarvan het vinkje verandert, met Selected.
+    .PARAMETER Selected
+        Het nieuwe vinkje van Row.
+    .PARAMETER Status
+        Vinkt alle rijen met een van deze statussen aan. De andere vinkjes blijven staan.
+    .PARAMETER None
+        Haalt alle vinkjes weg.
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Row')]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory, ParameterSetName = 'Row')]
+        [object]$Row,
+
+        [Parameter(Mandatory, ParameterSetName = 'Row')]
+        [bool]$Selected,
+
+        [Parameter(Mandatory, ParameterSetName = 'Status')]
+        [string[]]$Status,
+
+        [Parameter(Mandatory, ParameterSetName = 'None')]
+        [switch]$None
+    )
+
+    switch ($PSCmdlet.ParameterSetName) {
+        'Row' {
+            $Row.Selected = $Selected
+        }
+        'Status' {
+            foreach ($candidate in $script:CPGui.Rows) {
+                if ($candidate.Status -in $Status) {
+                    $candidate.Selected = $true
+                }
+            }
+        }
+        'None' {
+            foreach ($candidate in $script:CPGui.Rows) {
+                $candidate.Selected = -not $None
+            }
+        }
+    }
+    # Een vinkje in de rij zelf staat al goed; voor de andere moet de tabel opnieuw tekenen.
+    if ($PSCmdlet.ParameterSetName -ne 'Row') {
+        $script:CPGui.View.Refresh()
+    }
+    Show-CPGuiStatus -Busy $script:CPGui.Busy
+}
+
+function Get-CPGuiRenewalSummary {
+    <#
+    .SYNOPSIS
+        Vat de resultaten van een vernieuwing samen voor het resultaatpaneel.
+    .DESCRIPTION
+        Text telt per resultaat, zoals het menu: '2 Geinstalleerd, 1 Mislukt'. Lines
+        heeft een regel voor elk certificaat dat niet geinstalleerd werd, met de reden.
+        Success is waar als alles geinstalleerd werd.
+    .PARAMETER InputObject
+        Resultaten van Invoke-CPCertificateRenewal en Install-CPCertificate.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$InputObject = @()
+    )
+
+    $results = @($InputObject | Where-Object { $null -ne $_ })
+    $parts = @(foreach ($outcome in 'Geinstalleerd', 'Gesimuleerd', 'Mislukt', 'Overgeslagen') {
+            $count = @($results | Where-Object { $_.Result -eq $outcome }).Count
+            if ($count -gt 0) {
+                '{0} {1}' -f $count, $outcome
+            }
+        })
+    $lines = @(foreach ($result in @($results | Where-Object { $_.Result -ne 'Geinstalleerd' })) {
+            $name = if ([string]$result.Subject -match 'CN=([^,]+)') { $Matches[1].Trim() } else { [string]$result.Subject }
+            $line = '{0} op {1}: {2}' -f $name, $result.ComputerName, $result.Result
+            if ($result.Message) {
+                $line = '{0}. {1}' -f $line, $result.Message
+            }
+            $line
+        })
+
+    [PSCustomObject]@{
+        Text    = if ($parts.Count -gt 0) { $parts -join ', ' } else { 'niets vernieuwd' }
+        Lines   = $lines
+        Success = $results.Count -gt 0 -and $lines.Count -eq 0
+    }
+}
+
+function Show-CPGuiMessageBox {
+    <#
+    .SYNOPSIS
+        Toont een melding boven het venster, en geeft de gekozen knop terug als tekst.
+    .DESCRIPTION
+        Een aparte functie, zodat de tests de vraag kunnen beantwoorden zonder venster.
+    .PARAMETER Text
+        De tekst van de melding.
+    .PARAMETER Buttons
+        OK of YesNo.
+    .PARAMETER Icon
+        Information, Question of Warning.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Text,
+
+        [ValidateSet('OK', 'YesNo')]
+        [string]$Buttons = 'OK',
+
+        [ValidateSet('Information', 'Question', 'Warning')]
+        [string]$Icon = 'Information'
+    )
+
+    [string][System.Windows.MessageBox]::Show($script:CPGui.Window, $Text, 'CertPilot', $Buttons, $Icon)
+}
+
+function Test-CPGuiCanClose {
+    <#
+    .SYNOPSIS
+        Geeft aan of het venster mag sluiten: niet zolang er een vernieuwing loopt.
+    .DESCRIPTION
+        Een vernieuwing die halverwege stopt, kan een nieuw certificaat achterlaten dat
+        wel aangevraagd maar niet geinstalleerd is. Daarom blijft het venster open, met
+        een melding. Een inventaris of een dashboard mag wel gestopt worden.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    $job = $script:CPGui.Job
+    if ($job -and $job.Kind -eq 'Renewal') {
+        $null = Show-CPGuiMessageBox -Icon Warning -Text 'Er loopt nog een vernieuwing. Wacht tot ze klaar is: anders kan een nieuw certificaat aangevraagd maar niet geinstalleerd blijven.'
+        return $false
+    }
+    $true
+}
+
+function Show-CPGuiResult {
+    <#
+    .SYNOPSIS
+        Toont het resultaat van een vernieuwing in het paneel boven de tabel.
+    .PARAMETER Summary
+        Het resultaat van Get-CPGuiRenewalSummary.
+    .PARAMETER Message
+        Waarschuwingen en fouten van de taak.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Summary,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [string[]]$Message = @()
+    )
+
+    $controls = $script:CPGui.Controls
+    $brush = [System.Windows.Media.BrushConverter]::new()
+    $lines = @($Summary.Lines) + @($Message | Where-Object { $_ } | Select-Object -Unique)
+    $success = $Summary.Success -and @($Message | Where-Object { $_ }).Count -eq 0
+    $controls.ResultTitle.Text = 'Vernieuwing klaar: {0}' -f $Summary.Text
+    $controls.ResultText.Text = $lines -join [Environment]::NewLine
+    $controls.ResultText.Visibility = if ($lines.Count -gt 0) { 'Visible' } else { 'Collapsed' }
+    if ($success) {
+        $controls.ResultPanel.Background = $brush.ConvertFromString('#EBFBEE')
+        $controls.ResultPanel.BorderBrush = $brush.ConvertFromString('#8CE99A')
+        $controls.ResultTitle.Foreground = $brush.ConvertFromString('#1B5E20')
+    }
+    else {
+        $controls.ResultPanel.Background = $brush.ConvertFromString('#FFF5F5')
+        $controls.ResultPanel.BorderBrush = $brush.ConvertFromString('#FFA8A8')
+        $controls.ResultTitle.Foreground = $brush.ConvertFromString('#842029')
+    }
+    $controls.ResultPanel.Visibility = 'Visible'
+}
+
+function Invoke-CPGuiRenewal {
+    <#
+    .SYNOPSIS
+        Vernieuwt de aangevinkte certificaten, na een bevestiging, en laadt daarna de inventaris opnieuw.
+    .DESCRIPTION
+        Doet hetzelfde als keuze 3 van het menu, maar voor de rijen die aangevinkt
+        zijn, ook als ze OK zijn. Op de achtergrond, per certificaat: eerst alle
+        aanvragen, dan de installatie van wat aangevraagd is, met het oude certificaat
+        verwijderd na een geslaagde controle. De statusbalk toont welk certificaat bezig is.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    $rows = @($script:CPGui.Rows | Where-Object { $_.Selected })
+    if ($script:CPGui.Busy -or $rows.Count -eq 0) {
+        return
+    }
+
+    $shown = 15
+    $list = @($rows | Select-Object -First $shown | ForEach-Object {
+            '- {0} op {1} ({2}, {3} dagen)' -f $_.Name, $_.ComputerName, $_.Status, $_.DaysRemaining
+        })
+    if ($rows.Count -gt $shown) {
+        $list += '- en nog {0} andere' -f ($rows.Count - $shown)
+    }
+    $question = 'Deze {0} certificaat/certificaten worden aangevraagd en geinstalleerd:{1}{1}{2}{1}{1}Het oude certificaat wordt verwijderd na een geslaagde controle. Doorgaan?' -f
+    $rows.Count, [Environment]::NewLine, ($list -join [Environment]::NewLine)
+    if ((Show-CPGuiMessageBox -Text $question -Buttons YesNo -Icon Question) -ne 'Yes') {
+        Show-CPGuiStatus -Busy $false -Message 'Niets veranderd.'
+        return
+    }
+
+    Write-CPLog -Message ('Venster: vernieuwing gestart voor {0} certificaat/certificaten' -f $rows.Count)
+    $script:CPGui.Controls.ResultPanel.Visibility = 'Collapsed'
+    Show-CPGuiStatus -Busy $true -Message ('Vernieuwen van {0} certificaat/certificaten ...' -f $rows.Count)
+    $progress = [hashtable]::Synchronized(@{ Text = '' })
+    Invoke-CPGuiJob -Kind Renewal -Progress $progress -ScriptBlock {
+        param([object[]]$Items, [System.Management.Automation.PSCredential]$Credential, [string]$ConfigurationPath, [hashtable]$Progress)
+        $configurationParameters = @{}
+        if ($ConfigurationPath) {
+            $configurationParameters.ConfigurationPath = $ConfigurationPath
+        }
+        $nameOf = { param($item) if (@($item.DnsNames).Count -gt 0) { @($item.DnsNames)[0] } else { $item.Subject } }
+
+        # Eerst aanvragen en bewaren, dan installeren wat aangevraagd is, zoals het menu.
+        $requested = @()
+        $number = 0
+        foreach ($item in $Items) {
+            $number++
+            $Progress.Text = 'Aanvragen {0} van {1}: {2}' -f $number, $Items.Count, (& $nameOf $item)
+            $requested += @($item | Invoke-CPCertificateRenewal -Credential $Credential @configurationParameters)
+        }
+        $todo = @($requested | Where-Object { $_.Result -eq 'Aangevraagd' })
+        $installed = @()
+        $number = 0
+        foreach ($request in $todo) {
+            $number++
+            $Progress.Text = 'Installeren {0} van {1}: {2} op {3}' -f $number, $todo.Count, ($request.Subject -replace '^CN=([^,]+).*$', '$1'), $request.ComputerName
+            $installed += @($request | Install-CPCertificate -Credential $Credential -RemoveOldCertificate)
+        }
+        @($requested | Where-Object { $_.Result -ne 'Aangevraagd' }) + $installed
+    } -Parameters @{
+        Items             = @($rows | ForEach-Object { $_.Item })
+        Credential        = $script:CPGui.Credential
+        ConfigurationPath = $script:CPGui.ConfigurationPath
+        Progress          = $progress
+    } -OnComplete {
+        param($result, $messages)
+        $summary = Get-CPGuiRenewalSummary -InputObject $result
+        Write-CPLog -Message ('Venster: vernieuwing klaar: {0}' -f $summary.Text)
+        Show-CPGuiResult -Summary $summary -Message $messages
+        # De inventaris klopt niet meer: meteen een nieuwe ophalen.
+        Show-CPGuiStatus -Busy $false
+        Invoke-CPGuiInventory
     }
 }

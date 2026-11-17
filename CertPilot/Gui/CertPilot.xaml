@@ -91,7 +91,9 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
                     <WrapPanel Grid.Row="0">
@@ -140,7 +142,19 @@
                         <TextBlock x:Name="WarningText" Foreground="#8A3B00" TextWrapping="Wrap"/>
                     </Border>
 
-                    <DataGrid x:Name="InventoryGrid" Grid.Row="3" AutoGenerateColumns="False" IsReadOnly="True"
+                    <Border Grid.Row="3" x:Name="ResultPanel" BorderThickness="1" CornerRadius="6" Padding="12,8"
+                            Margin="0,0,0,10" Visibility="Collapsed" Background="#EBFBEE" BorderBrush="#8CE99A">
+                        <DockPanel>
+                            <Button x:Name="ResultCloseButton" DockPanel.Dock="Right" Content="Sluiten" VerticalAlignment="Top"
+                                    Padding="10,3" Style="{StaticResource SecondaryButton}"/>
+                            <StackPanel>
+                                <TextBlock x:Name="ResultTitle" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="ResultText" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <DataGrid x:Name="InventoryGrid" Grid.Row="4" AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserAddRows="False" CanUserResizeRows="False" HeadersVisibility="Column"
                               GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF2F7"
                               Background="White" RowBackground="White" AlternatingRowBackground="#FAFBFC"
@@ -161,6 +175,14 @@
                             </Style>
                         </DataGrid.RowStyle>
                         <DataGrid.Columns>
+                            <DataGridTemplateColumn Width="40" CanUserSort="False">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="Selecteren om te vernieuwen"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                             <DataGridTemplateColumn Header="Status" SortMemberPath="StatusOrder" Width="130">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -197,6 +219,13 @@
                             <DataGridTextColumn Header="Uitgever" Binding="{Binding Issuer}" Width="1.5*" ElementStyle="{StaticResource Cell}"/>
                         </DataGrid.Columns>
                     </DataGrid>
+
+                    <DockPanel Grid.Row="5" Margin="0,10,0,0" LastChildFill="False">
+                        <Button x:Name="SelectAttentionButton" DockPanel.Dock="Left" Margin="0" Style="{StaticResource SecondaryButton}"
+                                Content="Selecteer wat aandacht vraagt" ToolTip="Waarschuwing, Kritiek en Vervallen, zoals keuze 3 van het menu"/>
+                        <Button x:Name="ClearSelectionButton" DockPanel.Dock="Left" Style="{StaticResource SecondaryButton}" Content="Selectie wissen"/>
+                        <Button x:Name="RenewButton" DockPanel.Dock="Right" Content="Geselecteerde vernieuwen"/>
+                    </DockPanel>
                 </Grid>
             </TabItem>
 

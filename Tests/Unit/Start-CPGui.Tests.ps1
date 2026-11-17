@@ -61,6 +61,7 @@ Describe 'ConvertTo-CPGuiRow' {
         $row.NotAfter | Should -Be '2027-01-02'
         $row.Issuer | Should -Be 'CertPilot-Lab-CA Intermediate CA'
         $row.Item | Should -Be $item
+        $row.Selected | Should -BeFalse
     }
 
     It 'neemt de CN als er geen DNS-namen zijn' {
@@ -105,6 +106,35 @@ Describe 'Get-CPGuiSummary' {
         $summary = InModuleScope CertPilot { Get-CPGuiSummary }
         $summary.Totaal | Should -Be 0
         $summary.Waarschuwing | Should -Be 0
+    }
+}
+
+Describe 'Get-CPGuiRenewalSummary' {
+    It 'telt per resultaat en geeft een regel per certificaat dat niet geinstalleerd werd' {
+        $results = @(
+            [PSCustomObject]@{ Subject = 'CN=a.certpilot.local'; ComputerName = 'WEB1'; Result = 'Geinstalleerd'; Message = $null }
+            [PSCustomObject]@{ Subject = 'CN=b.certpilot.local, O=Lab'; ComputerName = 'WEB1'; Result = 'Mislukt'; Message = 'De CA antwoordde niet.' }
+            [PSCustomObject]@{ Subject = 'c.certpilot.local'; ComputerName = 'WEB2'; Result = 'Overgeslagen'; Message = '' }
+            $null
+        )
+        $summary = InModuleScope CertPilot -Parameters @{ Results = $results } { param($Results) Get-CPGuiRenewalSummary -InputObject $Results }
+        $summary.Text | Should -Be '1 Geinstalleerd, 1 Mislukt, 1 Overgeslagen'
+        $summary.Lines | Should -Be @('b.certpilot.local op WEB1: Mislukt. De CA antwoordde niet.', 'c.certpilot.local op WEB2: Overgeslagen')
+        $summary.Success | Should -BeFalse
+    }
+
+    It 'is geslaagd als alles geinstalleerd werd' {
+        $results = @([PSCustomObject]@{ Subject = 'CN=a'; ComputerName = 'WEB1'; Result = 'Geinstalleerd'; Message = $null })
+        $summary = InModuleScope CertPilot -Parameters @{ Results = $results } { param($Results) Get-CPGuiRenewalSummary -InputObject $Results }
+        $summary.Text | Should -Be '1 Geinstalleerd'
+        $summary.Lines | Should -BeNullOrEmpty
+        $summary.Success | Should -BeTrue
+    }
+
+    It 'is niet geslaagd zonder resultaten' {
+        $summary = InModuleScope CertPilot { Get-CPGuiRenewalSummary }
+        $summary.Text | Should -Be 'niets vernieuwd'
+        $summary.Success | Should -BeFalse
     }
 }
 
@@ -217,6 +247,44 @@ Describe 'Invoke-CPGuiJob en Complete-CPGuiJob' -Skip:(-not $script:canShowWpf) 
         $state.Running | Should -BeTrue
         $state.Called | Should -BeFalse
         $state.Job | Should -BeNullOrEmpty
+    }
+
+    It 'toont de voortgang van een lopende taak in de statusbalk' {
+        $text = InModuleScope CertPilot {
+            $status = [PSCustomObject]@{ Text = '' }
+            $script:CPGui = @{ Job = $null; Controls = @{ StatusText = $status } }
+            $progress = [hashtable]::Synchronized(@{ Text = '' })
+            Invoke-CPGuiJob -Kind Renewal -Progress $progress -ScriptBlock {
+                param($Progress)
+                $Progress.Text = 'Aanvragen 1 van 2: a.certpilot.local'
+                Start-Sleep -Seconds 30
+            } -Parameters @{ Progress = $progress } -OnComplete { }
+            $deadline = (Get-Date).AddSeconds(60)
+            while (-not $progress.Text -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+            Complete-CPGuiJob
+            $kind = $script:CPGui.Job.Kind
+            Stop-CPGuiJob
+            @{ Text = $status.Text; Kind = $kind }
+        }
+        $text.Text | Should -Be 'Aanvragen 1 van 2: a.certpilot.local'
+        $text.Kind | Should -Be 'Renewal'
+    }
+}
+
+Describe 'Test-CPGuiCanClose' {
+    BeforeEach {
+        Mock Show-CPGuiMessageBox -ModuleName CertPilot { 'OK' }
+    }
+
+    It 'houdt het venster open zolang er een vernieuwing loopt' {
+        InModuleScope CertPilot { $script:CPGui = @{ Job = @{ Kind = 'Renewal' } }; Test-CPGuiCanClose } | Should -BeFalse
+        Should -Invoke Show-CPGuiMessageBox -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Text -like 'Er loopt nog een vernieuwing*' }
+    }
+
+    It 'laat het venster sluiten tijdens een inventaris of zonder taak' {
+        InModuleScope CertPilot { $script:CPGui = @{ Job = @{ Kind = 'Read' } }; Test-CPGuiCanClose } | Should -BeTrue
+        InModuleScope CertPilot { $script:CPGui = @{ Job = $null }; Test-CPGuiCanClose } | Should -BeTrue
+        Should -Invoke Show-CPGuiMessageBox -ModuleName CertPilot -Times 0 -Exactly
     }
 }
 
@@ -364,6 +432,169 @@ Describe 'Het venster' -Skip:(-not $script:canShowWpf) {
                 param($Window)
                 Initialize-CPGui -Window $Window -Configuration ([PSCustomObject]@{ Servers = @('WEB1') })
             } } | Should -Throw -ExpectedMessage 'Het venster mist het element SubtitleText. Kijk CertPilot.xaml na.'
+    }
+}
+
+Describe 'Vernieuwen vanuit het venster' -Skip:(-not $script:canShowWpf) {
+    BeforeEach {
+        Mock Write-CPLog -ModuleName CertPilot { }
+        Mock Show-CPGuiMessageBox -ModuleName CertPilot { $script:answer }
+        # Taken lopen meteen, zonder runspace. Een vernieuwing geeft $script:renewResult,
+        # een inventaris $script:jobResult.
+        # Met $PesterBoundParameters: in de inventaris die de vernieuwing daarna start,
+        # zou $Kind anders nog de waarde van de vernieuwing hebben.
+        Mock Invoke-CPGuiJob -ModuleName CertPilot {
+            if ($PesterBoundParameters.Kind -eq 'Renewal') {
+                $script:renewCall = @{ Parameters = $Parameters; ScriptBlock = $ScriptBlock; Progress = $Progress }
+                & $OnComplete $script:renewResult $script:renewMessages
+                return
+            }
+            & $OnComplete $script:jobResult @()
+        }
+        $script:answer = 'Yes'
+        $script:renewCall = $null
+        $script:jobResult = @(
+            New-StatusItem -Name 'ok-01' -DaysRemaining 200 -Status 'OK'
+            New-StatusItem -Name 'kritiek-01' -DaysRemaining 3 -Status 'Kritiek'
+            New-StatusItem -Name 'waarschuwing-01' -DaysRemaining 20 -Status 'Waarschuwing'
+        )
+        $script:renewResult = @(
+            [PSCustomObject]@{ Subject = 'CN=kritiek-01.certpilot.local'; ComputerName = 'WEB1'; Result = 'Geinstalleerd'; Message = $null }
+            [PSCustomObject]@{ Subject = 'CN=waarschuwing-01.certpilot.local'; ComputerName = 'WEB1'; Result = 'Mislukt'; Message = 'De CA antwoordde niet.' }
+        )
+        $script:renewMessages = @()
+
+        InModuleScope CertPilot {
+            Initialize-CPGui -Window (Import-CPGuiWindow) -Configuration ([PSCustomObject]@{ Servers = @('WEB1') }) -ConfigurationPath 'C:\test.psd1'
+            Invoke-CPGuiInventory
+        }
+        $script:gui = InModuleScope CertPilot { $script:CPGui }
+        $script:click = {
+            param($button)
+            $button.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+        }
+        $script:rowNamed = { param($name) @($script:gui.Rows | Where-Object { $_.Name -eq "$name.certpilot.local" })[0] }
+    }
+
+    It 'kan pas vernieuwen als er iets geselecteerd is' {
+        $script:gui.Controls.RenewButton.IsEnabled | Should -BeFalse
+        $script:gui.Controls.ClearSelectionButton.IsEnabled | Should -BeFalse
+        $script:gui.Controls.SelectAttentionButton.IsEnabled | Should -BeTrue
+        $script:gui.Controls.RenewButton.Content | Should -Be 'Geselecteerde vernieuwen'
+        InModuleScope CertPilot { Invoke-CPGuiRenewal }
+        Should -Invoke Show-CPGuiMessageBox -ModuleName CertPilot -Times 0 -Exactly
+    }
+
+    It 'selecteert wat aandacht vraagt, en wist de selectie' {
+        & $script:click $script:gui.Controls.SelectAttentionButton
+        @($script:gui.Rows | Where-Object Selected).Status | Should -Be @('Kritiek', 'Waarschuwing')
+        $script:gui.Controls.RenewButton.Content | Should -Be 'Geselecteerde vernieuwen (2)'
+        $script:gui.Controls.RenewButton.IsEnabled | Should -BeTrue
+
+        & $script:click $script:gui.Controls.ClearSelectionButton
+        @($script:gui.Rows | Where-Object Selected).Count | Should -Be 0
+        $script:gui.Controls.RenewButton.IsEnabled | Should -BeFalse
+    }
+
+    It 'volgt een vinkje in de tabel' {
+        $row = & $script:rowNamed 'ok-01'
+        $checkBox = [System.Windows.Controls.CheckBox]::new()
+        $checkBox.DataContext = $row
+        $checkBox.IsChecked = $true
+        $script:gui.Controls.InventoryGrid.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ToggleButton]::CheckedEvent, $checkBox))
+        $row.Selected | Should -BeTrue
+        $script:gui.Controls.RenewButton.Content | Should -Be 'Geselecteerde vernieuwen (1)'
+
+        $checkBox.IsChecked = $false
+        $script:gui.Controls.InventoryGrid.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, $checkBox))
+        $row.Selected | Should -BeFalse
+    }
+
+    It 'verandert niets als je niet bevestigt' {
+        $script:answer = 'No'
+        (& $script:rowNamed 'kritiek-01').Selected = $true
+        & $script:click $script:gui.Controls.RenewButton
+
+        $script:renewCall | Should -BeNullOrEmpty
+        $script:gui.Controls.StatusText.Text | Should -Be 'Niets veranderd.'
+        Should -Invoke Show-CPGuiMessageBox -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+            $Buttons -eq 'YesNo' -and $Text -like '*1 certificaat/certificaten*kritiek-01.certpilot.local op WEB1 (Kritiek, 3 dagen)*Doorgaan?'
+        }
+    }
+
+    It 'vernieuwt de selectie, ook een certificaat dat OK is, toont het resultaat en laadt opnieuw' {
+        (& $script:rowNamed 'kritiek-01').Selected = $true
+        (& $script:rowNamed 'ok-01').Selected = $true
+        & $script:click $script:gui.Controls.RenewButton
+
+        @($script:renewCall.Parameters.Items).Subject | Should -Be @('CN=kritiek-01.certpilot.local', 'CN=ok-01.certpilot.local')
+        $script:renewCall.Parameters.ConfigurationPath | Should -Be 'C:\test.psd1'
+        $script:gui.Controls.ResultPanel.Visibility | Should -Be 'Visible'
+        $script:gui.Controls.ResultTitle.Text | Should -Be 'Vernieuwing klaar: 1 Geinstalleerd, 1 Mislukt'
+        $script:gui.Controls.ResultText.Text | Should -Be 'waarschuwing-01.certpilot.local op WEB1: Mislukt. De CA antwoordde niet.'
+        # Na de vernieuwing een nieuwe inventaris, zonder vinkjes.
+        Should -Invoke Invoke-CPGuiJob -ModuleName CertPilot -Times 2 -Exactly -ParameterFilter { -not $Progress }
+        @($script:gui.Rows | Where-Object Selected).Count | Should -Be 0
+        $script:gui.Busy | Should -BeFalse
+        Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Venster: vernieuwing gestart voor 2 certificaat/certificaten' }
+        Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Venster: vernieuwing klaar: 1 Geinstalleerd, 1 Mislukt' }
+    }
+
+    It 'toont een geslaagde vernieuwing zonder regels, en Sluiten verbergt het paneel' {
+        $script:renewResult = @($script:renewResult[0])
+        (& $script:rowNamed 'kritiek-01').Selected = $true
+        & $script:click $script:gui.Controls.RenewButton
+
+        $script:gui.Controls.ResultTitle.Text | Should -Be 'Vernieuwing klaar: 1 Geinstalleerd'
+        $script:gui.Controls.ResultText.Visibility | Should -Be 'Collapsed'
+        $script:gui.Controls.ResultPanel.Background.ToString() | Should -Be '#FFEBFBEE'
+
+        & $script:click $script:gui.Controls.ResultCloseButton
+        $script:gui.Controls.ResultPanel.Visibility | Should -Be 'Collapsed'
+    }
+
+    It 'toont een fout van de taak in het resultaat' {
+        $script:renewResult = @()
+        $script:renewMessages = @('De module kon niet laden.')
+        (& $script:rowNamed 'kritiek-01').Selected = $true
+        & $script:click $script:gui.Controls.RenewButton
+
+        $script:gui.Controls.ResultTitle.Text | Should -Be 'Vernieuwing klaar: niets vernieuwd'
+        $script:gui.Controls.ResultText.Text | Should -Be 'De module kon niet laden.'
+        $script:gui.Controls.ResultPanel.Background.ToString() | Should -Be '#FFFFF5F5'
+    }
+
+    Context 'het scriptblok van de taak' {
+        BeforeEach {
+            Mock Invoke-CPCertificateRenewal -ModuleName CertPilot {
+                $name = $InputObject.DnsNames[0]
+                $result = if ($name -like 'kritiek*') { 'Aangevraagd' } else { 'Mislukt' }
+                [PSCustomObject]@{ Subject = $InputObject.Subject; ComputerName = 'WEB1'; Result = $result; Message = $null; Configuration = $ConfigurationPath }
+            }
+            Mock Install-CPCertificate -ModuleName CertPilot {
+                [PSCustomObject]@{ Subject = $InputObject.Subject; ComputerName = 'WEB1'; Result = 'Geinstalleerd'; Removed = [bool]$RemoveOldCertificate }
+            }
+            (& $script:rowNamed 'kritiek-01').Selected = $true
+            (& $script:rowNamed 'ok-01').Selected = $true
+            & $script:click $script:gui.Controls.RenewButton
+        }
+
+        It 'vraagt eerst alles aan, installeert wat aangevraagd is, en meldt de voortgang' {
+            $call = $script:renewCall
+            $results = InModuleScope CertPilot -Parameters @{ Call = $call } {
+                param($Call)
+                $parameters = $Call.Parameters
+                & $Call.ScriptBlock -Items $parameters.Items -Credential $parameters.Credential -ConfigurationPath $parameters.ConfigurationPath -Progress $parameters.Progress
+            }
+
+            @($results).Result | Should -Be @('Mislukt', 'Geinstalleerd')
+            @($results)[0].Subject | Should -Be 'CN=ok-01.certpilot.local'
+            @($results)[0].Configuration | Should -Be 'C:\test.psd1'
+            @($results)[1].Removed | Should -BeTrue
+            $call.Progress.Text | Should -Be 'Installeren 1 van 1: kritiek-01.certpilot.local op WEB1'
+            Should -Invoke Invoke-CPCertificateRenewal -ModuleName CertPilot -Times 2 -Exactly
+            Should -Invoke Install-CPCertificate -ModuleName CertPilot -Times 1 -Exactly
+        }
     }
 }
 
