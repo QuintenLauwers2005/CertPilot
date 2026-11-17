@@ -1,4 +1,4 @@
-$folders = 'Private', 'Providers', 'Targets', 'Public'
+$folders = 'Private', 'Providers', 'Targets', 'Gui', 'Public'
 foreach ($folder in $folders) {
     $files = Get-ChildItem -Path "$PSScriptRoot\$folder\*.ps1" -ErrorAction SilentlyContinue
     foreach ($file in $files) {

@@ -175,13 +175,7 @@ function Export-CPDashboard {
         $sorted = @($items | Sort-Object -Property DaysRemaining, ComputerName, Subject)
         $encode = { param($value) [System.Net.WebUtility]::HtmlEncode([string]$value) }
         # De uitgever kort: de CN, of Self-signed als uitgever en onderwerp gelijk zijn.
-        $issuerName = {
-            param($item)
-            if ($item.Issuer -and $item.Issuer -eq $item.Subject) { 'Self-signed' }
-            elseif ([string]$item.Issuer -match 'CN=([^,]+)') { $Matches[1].Trim() }
-            elseif ($item.Issuer) { [string]$item.Issuer }
-            else { 'Onbekend' }
-        }
+        $issuerName = { param($item) Get-CPIssuerName -Issuer $item.Issuer -Subject $item.Subject }
 
         $invariant = [System.Globalization.CultureInfo]::InvariantCulture
         $percent = { param($part, $whole) ([math]::Round($part / $whole * 100, 1)).ToString($invariant) }
