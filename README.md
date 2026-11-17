@@ -373,6 +373,7 @@ Bij elke push en pull request voert GitHub Actions PSScriptAnalyzer en de unitte
 | [simple-acme](https://simple-acme.com) (opvolger van win-acme) | Vergelijking met een andere ACME-client |
 | [Pester](https://pester.dev) | Unit-tests |
 | [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) | Controle van de code |
-| [Claude Code](https://claude.com/claude-code) (Anthropic) | Hulpmiddel bij het schrijven van code, tests en documentatie. Hoe het gebruikt werd, staat per onderdeel in het [leerlogboek](docs/leerlogboek.md). |
+| [Claude Code](https://claude.com/claude-code) (Anthropic) | Hulpmiddel bij het schrijven van code, tests en documentatie, in Visual Studio Code. Hoe het gebruikt werd, staat per onderdeel in het [leerlogboek](docs/leerlogboek.md). [aanvullen: waar het gesprek staat, zie hieronder] |
+| [Claude](https://claude.ai) (Anthropic), [gedeelde chat](https://claude.ai/share/4da35795-7dd0-4214-b6b0-8acee90309be) | [aanvullen: waarvoor je deze chat gebruikte] |
 
 Welke alternatieven onderzocht en getest werden, en waarom ze afvielen, staat in het [designverslag](docs/design.md).
