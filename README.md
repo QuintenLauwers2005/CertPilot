@@ -1,6 +1,8 @@
 # CertPilot
 
-CertPilot is een PowerShell-module die TLS-certificaten op Windows-servers met IIS beheert vanaf één centrale beheer-pc. De module zoekt de certificaten op elke server en koppelt ze aan de IIS-sites die ze gebruiken. Daarna geeft ze elk certificaat een status, maakt ze een rapport, en vernieuwt ze de certificaten die bijna of al vervallen zijn via ACME. Het nieuwe certificaat wordt meteen in IIS geïnstalleerd.
+CertPilot is een PowerShell-module die TLS-certificaten op Windows-servers beheert vanaf één centrale beheer-pc. De module zoekt de certificaten op elke server en koppelt ze aan de IIS-sites en aan Remote Desktop die ze gebruiken. Daarna geeft ze elk certificaat een status, maakt ze een rapport en een dashboard, en vernieuwt ze de certificaten die bijna of al vervallen zijn, via ACME of via AD CS. Het nieuwe certificaat wordt meteen geïnstalleerd en gecontroleerd.
+
+Een geplande taak kan dat elke dag zonder vragen doen, met een melding in Teams. Een netwerkscan toont ook de certificaten op servers die CertPilot (nog) niet beheert.
 
 De aanleiding: publieke TLS-certificaten worden steeds korter geldig, tot 47 dagen vanaf maart 2029. Met de hand bijhouden en vernieuwen wordt dan onhaalbaar.
 
@@ -12,7 +14,7 @@ De aanleiding: publieke TLS-certificaten worden steeds korter geldig, tot 47 dag
 4. [Configuratie](#configuratie)
 5. [Gebruik](#gebruik)
 6. [De functies](#de-functies)
-7. [Logging en rapporten](#logging-en-rapporten)
+7. [Logging, rapporten en dashboard](#logging-rapporten-en-dashboard)
 8. [Het labo](#het-labo)
 9. [Projectstructuur](#projectstructuur)
 10. [Tests](#tests)
@@ -23,42 +25,49 @@ De aanleiding: publieke TLS-certificaten worden steeds korter geldig, tot 47 dag
 CertPilot werkt in een keten van stappen. Elke stap is een eigen functie, en de uitvoer van de ene stap is de invoer van de volgende.
 
 ```
-Get-CPCertificateInventory    certificaten en IIS-sites ophalen, alle servers tegelijk
+Get-CPCertificateInventory    certificaten, IIS-sites en RDP ophalen, alle servers tegelijk
         |
 Test-CPCertificateExpiry      status geven: OK, Waarschuwing, Kritiek of Vervallen
         |
         +--> Export-CPReport             rapport in CSV en HTML
         +--> Export-CPDashboard          dashboard in HTML, met trend en laatste uitvoeringen
         |
-Invoke-CPCertificateRenewal   nieuw certificaat aanvragen via ACME (DNS-01)
+Invoke-CPCertificateRenewal   nieuw certificaat aanvragen: ACME (DNS-01 of HTTP-01) of AD CS
         |
-Install-CPCertificate         importeren op de server, IIS-binding omzetten, controleren
+Install-CPCertificate         importeren op de server, IIS- en RDP-bindings omzetten, controleren
 ```
 
-Wie de functies niet wil kennen, gebruikt het menu `Start-CPInteractive`.
+Daarnaast:
+
+- `Invoke-CPAutoRenewal` doet de hele keten zonder vragen, en `Register-CPScheduledTask` laat dat elke dag gebeuren.
+- `Find-CPTlsEndpoint` scant het netwerk zoals een browser, zonder account, en toont ook certificaten op servers die niet in de configuratie staan.
+- Wie de functies niet wil kennen, gebruikt het menu `Start-CPInteractive`.
 
 **De belangrijkste eigenschappen:**
 
 - **Centraal.** Alleen de beheer-pc spreekt de servers aan, via PowerShell remoting, en alleen de beheer-pc spreekt de CA aan. Op de servers hoeft niets geïnstalleerd te worden.
 - **Parallel.** Alle servers worden in één keer bevraagd. Een onbereikbare server houdt de andere niet tegen.
-- **DNS-01.** Voor het bewijs dat een naam van jou is, zet CertPilot een TXT-record op de Windows DNS-server. Dat werkt voor elke server, ook zonder webserver of open poort 80.
-- **Veilig installeren.** Het PFX-bestand komt nooit op de schijf van de server. Na het omzetten controleert CertPilot met een echte TLS-verbinding of de site het nieuwe certificaat toont. Is dat niet zo, dan gaan de bindings terug naar het oude certificaat.
-- **Uitbreidbaar.** Een andere CA is een nieuw bestand in `Providers`, een ander doel (zoals RDP) is een nieuw bestand in `Targets`.
+- **Twee CA's.** ACME (bijvoorbeeld step-ca), met DNS-01 op de Windows DNS-server of HTTP-01 op de webserver, of een AD CS Enterprise CA met een certificaatsjabloon.
+- **Veilig installeren.** Het PFX-bestand komt nooit op de schijf van de server. Na het omzetten controleert CertPilot met een echte TLS-verbinding of de site, of Remote Desktop, het nieuwe certificaat toont. Is dat niet zo, dan gaan de bindings terug naar het oude certificaat, en wordt het nieuwe weer verwijderd.
+- **Automatisch.** Een geplande taak vernieuwt elke dag wat kritiek of vervallen is, werkt het dashboard bij en meldt het resultaat in Teams.
+- **Uitbreidbaar.** Een andere CA is een nieuw bestand in `Providers`, een ander doel is een nieuw bestand in `Targets`.
 
 ## Vereisten
 
 | Waar | Wat |
 |------|-----|
 | Beheer-pc | Windows met PowerShell 7.2 of nieuwer |
-| Beheer-pc | De module [Posh-ACME](https://poshac.me/docs/) 4.x, alleen nodig om te vernieuwen |
+| Beheer-pc | De module [Posh-ACME](https://poshac.me/docs/) 4.x, alleen nodig om via ACME te vernieuwen |
 | Beheer-pc | De servers in `TrustedHosts` als je ze met een IP-adres aanspreekt |
 | Servers | PowerShell remoting (WinRM), IIS met de module `IISAdministration` |
-| Account | Adminrechten op de servers, en het recht om TXT-records te maken op de DNS-server (bijvoorbeeld lid van DnsAdmins) |
+| Account | Adminrechten op de servers, en voor DNS-01 het recht om TXT-records te maken op de DNS-server (bijvoorbeeld lid van DnsAdmins) |
 | CA | Een CA die ACME spreekt, zoals [step-ca](https://smallstep.com/docs/step-ca/), of een AD CS Enterprise CA. Het root-certificaat moet vertrouwd zijn op de servers; bij ACME ook op de beheer-pc. |
 | AD CS | Alleen voor de provider `Adcs`: PowerShell remoting naar de CA-server, en een account met het recht *Enroll* op het sjabloon |
-| DNS | Een Windows DNS-server voor de zone van de certificaten |
+| DNS | Een Windows DNS-server voor de zone van de certificaten (DNS-01, en de netwerkscan op zone) |
+| HTTP-01 | Alleen voor HTTP-01: per site een http-binding op poort 80, en de namen opzoekbaar voor de CA |
+| Teams | Alleen voor meldingen: een workflow met de sjabloon "Send webhook alerts to a channel" |
 
-Inventaris, status en rapport werken ook zonder Posh-ACME, CA of DNS-server.
+Inventaris, status, rapport, dashboard en netwerkscan werken ook zonder Posh-ACME, CA of DNS-server.
 
 ## Installatie
 
@@ -66,7 +75,7 @@ Inventaris, status en rapport werken ook zonder Posh-ACME, CA of DNS-server.
 git clone https://github.com/QuintenLauwers2005/CertPilot.git
 cd CertPilot
 
-# Alleen nodig om certificaten te vernieuwen
+# Alleen nodig om certificaten via ACME te vernieuwen
 Install-Module -Name Posh-ACME -Scope CurrentUser
 
 Import-Module .\CertPilot\CertPilot.psd1
@@ -81,7 +90,7 @@ Kopieer het voorbeeld en pas het aan:
 Copy-Item .\CertPilot\Config\CertPilot.example.psd1 .\CertPilot\Config\CertPilot.psd1
 ```
 
-`CertPilot.psd1` staat in `.gitignore`, zodat je eigen servers niet in git komen. Elke functie leest dit bestand vanzelf. Met `-ConfigurationPath` gebruik je een ander bestand.
+`CertPilot.psd1` staat in `.gitignore`, zodat je eigen servers niet in git komen. Elke functie leest dit bestand vanzelf. Met `-ConfigurationPath` gebruik je een ander bestand. Een parameter gaat altijd voor op de configuratie.
 
 | Sleutel | Verplicht | Betekenis |
 |---------|-----------|-----------|
@@ -89,14 +98,26 @@ Copy-Item .\CertPilot\Config\CertPilot.example.psd1 .\CertPilot\Config\CertPilot
 | `CriticalDays` | ja | Minder dagen geldig dan dit: **Kritiek** |
 | `WarningDays` | ja | Minder dagen geldig dan dit: **Waarschuwing**. Moet groter zijn dan `CriticalDays`. |
 | `LogPath` | ja | Map voor het logbestand |
-| `ReportPath` | ja | Map voor de rapporten |
-| `Acme.DirectoryUrl` | nee | Adres van de ACME-directory, beginnend met `https://` |
-| `Acme.DnsZone` | nee | De DNS-zone waarin de TXT-records komen |
-| `Acme.DnsServer` | nee | De Windows DNS-server voor die zone |
+| `ReportPath` | ja | Map voor de rapporten en het dashboard |
+| `Provider` | nee | `Acme` (standaard) of `Adcs`: bij welke CA `Invoke-CPCertificateRenewal` aanvraagt |
+| `Acme.DirectoryUrl` | voor ACME | Adres van de ACME-directory, beginnend met `https://` |
+| `Acme.Challenge` | nee | `Dns01` (standaard) of `Http01` |
+| `Acme.DnsZone` | voor DNS-01 | De DNS-zone waarin de TXT-records komen |
+| `Acme.DnsServer` | voor DNS-01 | De Windows DNS-server voor die zone |
+| `Adcs.CertificationAuthority` | voor AD CS | De CA als `<server>\<naam van de CA>`, bijvoorbeeld `DC1.certpilot.local\CertPilot-Lab-AD-CA` |
+| `Adcs.Template` | nee | Het certificaatsjabloon, standaard `WebServer` |
+| `Adcs.Server` | nee | Waar `certreq` draait: de CA-server. Standaard de server uit `CertificationAuthority`; geef het IP-adres als de beheer-pc die naam niet kent. |
+| `Discovery.ZoneName`, `Discovery.DnsServer` | nee | Wat `Find-CPTlsEndpoint` scant zonder bron: elke naam met een A-record in de zone |
+| `Discovery.Subnet` | nee | Of IPv4-bereiken, samen hoogstens 1024 adressen |
+| `Discovery.Port` | nee | De poorten, standaard 443 |
+| `Notification.TeamsWebhookFile` | nee | Het pad naar een bestand met het webhookadres van Teams. Het adres zelf staat **niet** in de configuratie. |
+| `Notification.When` | nee | `Always`, `OnChange` (standaard) of `OnFailure` |
 
-Een relatief pad bij `LogPath` of `ReportPath` geldt tegenover de map van het configuratiebestand. Het blok `Acme` is alleen nodig om te vernieuwen.
+Een relatief pad bij `LogPath` of `ReportPath` geldt tegenover de map van het configuratiebestand. De blokken `Acme`, `Adcs`, `Discovery` en `Notification` zijn optioneel; `CertPilot.example.psd1` legt elk blok uit.
 
 **Over de drempels:** het voorbeeld gebruikt 7 en 16 dagen, afgestemd op certificaten van 47 dagen. 16 dagen is ongeveer een derde van de geldigheid; vanaf dan vernieuwt CertPilot. Bij certificaten van 90 dagen passen 7 en 30 beter.
+
+**Over het webhookadres:** wie het adres kent, kan in het kanaal posten. Bewaar het daarom in een bestand buiten de repository, bijvoorbeeld `%LOCALAPPDATA%\CertPilot\teams-webhook.txt`. CertPilot zet het nooit in het log.
 
 CertPilot controleert het bestand bij het inlezen. Een ontbrekende sleutel of een ongeldige waarde geeft meteen een duidelijke fout, bijvoorbeeld `CriticalDays ontbreekt in de configuratie.`
 
@@ -121,7 +142,7 @@ CertPilot
 Keuze:
 ```
 
-Het menu vraagt bij de start een keer het account. Bij keuze 3 toont het eerst welke certificaten vernieuwd worden, en vraagt het om bevestiging.
+Het menu vraagt bij de start een keer het account. Bij keuze 3 toont het eerst welke certificaten vernieuwd worden, en vraagt het om bevestiging. Keuze 5 en 6 scannen met het blok `Discovery` uit de configuratie.
 
 ### Met commando's
 
@@ -146,20 +167,50 @@ $status | Invoke-CPCertificateRenewal -Credential $cred -WhatIf
 $status | Where-Object Status -in 'Kritiek', 'Vervallen' |
     Invoke-CPCertificateRenewal -Credential $cred |
     Install-CPCertificate -Credential $cred -RemoveOldCertificate
+
+# Aanvragen bij AD CS in plaats van ACME, of met HTTP-01 in plaats van DNS-01
+$renewed = $status | Invoke-CPCertificateRenewal -Credential $cred -Provider Adcs
+$renewed = $status | Invoke-CPCertificateRenewal -Credential $cred -Challenge Http01
+
+# Alleen de IIS-sites omzetten, Remote Desktop niet
+$renewed | Install-CPCertificate -Credential $cred -Target IIS
 ```
 
 `-Delimiter ';'` zorgt dat Excel met een Belgische of Nederlandse taalinstelling de CSV meteen in kolommen opent.
+
+### Automatisch, met een geplande taak
+
+```powershell
+# Het account een keer bewaren; Windows versleutelt het bestand voor deze gebruiker op deze pc
+$null = New-Item -ItemType Directory -Path "$env:LOCALAPPDATA\CertPilot" -Force
+Get-Credential | Export-Clixml "$env:LOCALAPPDATA\CertPilot\account.xml"
+
+# Elke dag om 07:00: vernieuwen wat kritiek of vervallen is, dashboard bijwerken, melding in Teams
+Register-CPScheduledTask -AccountFile "$env:LOCALAPPDATA\CertPilot\account.xml" -RemoveOldCertificate
+
+# Meteen een keer starten om te testen
+Start-ScheduledTask -TaskPath '\CertPilot\' -TaskName 'CertPilot vernieuwing'
+
+# Weer verwijderen
+Unregister-CPScheduledTask
+```
+
+De taak draait als de huidige gebruiker, alleen als die aangemeld is, zodat Windows geen wachtwoord moet bewaren. Een gemiste uitvoering wordt ingehaald bij de volgende aanmelding. De taak start PowerShell zonder venster; daardoor toont Taakplanner als "Laatste resultaat" altijd 0. Of de vernieuwing lukte, staat in het log, het dashboard en de Teams-melding.
 
 ## De functies
 
 | Functie | Wat ze doet |
 |---------|-------------|
-| `Get-CPCertificateInventory` | Haalt de certificaten uit `LocalMachine\My` en de IIS-bindings op, op alle servers tegelijk, en koppelt ze op thumbprint |
+| `Get-CPCertificateInventory` | Haalt de certificaten uit `LocalMachine\My`, de IIS-bindings en het certificaat van Remote Desktop op, op alle servers tegelijk, en koppelt ze op thumbprint |
 | `Test-CPCertificateExpiry` | Geeft elk certificaat een `Status` met de drempels uit de configuratie of uit de parameters |
-| `Export-CPReport` | Schrijft een CSV en een HTML-rapport, de meest dringende certificaten bovenaan, met een kleur per status |
-| `Export-CPDashboard` | Schrijft `certpilot-dashboard.html`: tegels per status, een tijdlijn, een trend uit de rapporten, de laatste automatische vernieuwingen en een tabel om te sorteren en te filteren. Zonder externe bestanden. De geplande taak werkt het bij na elke uitvoering. |
-| `Invoke-CPCertificateRenewal` | Vraagt een nieuw certificaat aan voor elk certificaat met status Waarschuwing, Kritiek of Vervallen |
-| `Install-CPCertificate` | Importeert het nieuwe certificaat, zet de bindings om, controleert met TLS en zet terug bij een probleem |
+| `Export-CPReport` | Schrijft een CSV en een HTML-rapport, de meest dringende certificaten bovenaan, met een kleur per status. Ook voor de resultaten van een netwerkscan. |
+| `Export-CPDashboard` | Schrijft `certpilot-dashboard.html`: tegels per status, een tijdlijn met de drempels, een trend uit de rapporten, de verdeling per uitgever, de laatste automatische vernieuwingen, een tabel om te sorteren en te filteren, en met `-Scan` wat CertPilot niet beheert. Zonder externe bestanden. |
+| `Find-CPTlsEndpoint` | Scant namen, IP-bereiken of een DNS-zone op TLS-certificaten, zoals een browser, zonder remoting naar de toestellen. Ook RDP op poort 3389. Zegt per eindpunt of de server in de configuratie staat. |
+| `Invoke-CPCertificateRenewal` | Vraagt een nieuw certificaat aan voor elk certificaat met status Waarschuwing, Kritiek of Vervallen, bij ACME of AD CS |
+| `Install-CPCertificate` | Importeert het nieuwe certificaat, zet de bindings om (IIS en RDP), controleert met TLS en zet terug bij een probleem |
+| `Invoke-CPAutoRenewal` | De volledige keten zonder vragen, met het account uit een bestand: inventaris, vernieuwen, installeren, rapport, dashboard en melding |
+| `Register-CPScheduledTask` | Maakt een geplande taak die elke dag `Invoke-CPAutoRenewal` uitvoert |
+| `Unregister-CPScheduledTask` | Verwijdert die taak |
 | `Start-CPInteractive` | Het menu |
 
 Elke functie heeft help met voorbeelden:
@@ -171,7 +222,7 @@ Get-Help Invoke-CPCertificateRenewal -Examples
 
 Functies die iets veranderen, ondersteunen `-WhatIf` en `-Confirm`.
 
-## Logging en rapporten
+## Logging, rapporten en dashboard
 
 Elke actie en elke fout komt in een logbestand per dag, in de map `LogPath`:
 
@@ -185,9 +236,11 @@ CertPilot\logs\certpilot-2026-11-11.log
 2026-11-11 20:10:56 [Info] Aanvraag klaar: 2 Mislukt
 ```
 
-Een fout bij het loggen zelf stopt CertPilot nooit; ze geeft alleen een waarschuwing. Gevoelige waarden, zoals de TXT-waarde van een challenge, komen niet in het log.
+Een fout bij het loggen zelf stopt CertPilot nooit; ze geeft alleen een waarschuwing. Gevoelige waarden, zoals de waarde van een challenge of het webhookadres, komen niet in het log.
 
-De rapporten komen in de map `ReportPath`, als `certpilot-rapport-<datum>-<tijd>.csv` en `.html`. Een nieuw rapport overschrijft nooit een ouder.
+De rapporten komen in de map `ReportPath`, als `certpilot-rapport-<datum>-<tijd>.csv` en `.html`, of `certpilot-scan-...` voor een netwerkscan. Een nieuw rapport overschrijft nooit een ouder.
+
+Het dashboard staat in dezelfde map, altijd als `certpilot-dashboard.html`, zodat je het als bladwijzer kunt bewaren. De trend leest de rapporten in die map, en de laatste uitvoeringen komen uit het log. Elke waarde uit een certificaat wordt HTML-gecodeerd, en het bestand laadt niets van buiten.
 
 ## Het labo
 
@@ -195,21 +248,29 @@ CertPilot is ontwikkeld en getest in een labo met VirtualBox en Docker:
 
 | Machine | Rol | Adres |
 |---------|-----|-------|
-| DC1 | Domeincontroller en DNS-server voor `certpilot.local` | 192.168.56.10 |
-| WEB1 | IIS-server met 15 testsites | 192.168.56.20 |
+| DC1 | Domeincontroller, DNS-server voor `certpilot.local`, en AD CS (`CertPilot-Lab-AD-CA`) | 192.168.56.10 |
+| WEB1 | IIS-server met 15 testsites, en Remote Desktop | 192.168.56.20 |
 | Beheer-pc | CertPilot, en step-ca in een Docker-container op poort 9000 | 192.168.56.1 |
 
-De step-ca geeft certificaten uit die 47 dagen geldig zijn.
+De step-ca geeft certificaten uit die 47 dagen geldig zijn; AD CS met het sjabloon `WebServer` 2 jaar.
 
-`Lab\Initialize-CPLab.ps1` maakt op WEB1 15 testsites met self-signed certificaten. Hun geldigheid gaat van al vervallen tot een jaar, zodat elke status voorkomt. Het script draait op WEB1 zelf, met adminrechten:
+| Script | Draait op | Wat het doet |
+|--------|-----------|--------------|
+| `Lab\Initialize-CPLab.ps1` | WEB1 | 15 testsites met self-signed certificaten, van al vervallen tot een jaar geldig, met een https- en een http-binding |
+| `Lab\Initialize-CPLabRdp.ps1` | WEB1 | Remote Desktop aan, met een self-signed certificaat dat binnen 10 dagen vervalt |
+| `Lab\Initialize-CPLabAdcs.ps1` | DC1 | AD CS als Enterprise Root CA, en het sjabloon `WebServer` gepubliceerd |
+| `Lab\Set-CPLabDnsRecords.ps1` | beheer-pc | Een A-record per testsite op DC1, voor HTTP-01 |
+| `Lab\Set-CPLabDnsTxt.ps1` | beheer-pc | Een TXT-record op DC1, voor de vergelijking met simple-acme |
+
+De scripts voor WEB1 en DC1 kopieer je met een sessie, en voer je daar uit:
 
 ```powershell
 $s = New-PSSession -ComputerName 192.168.56.20 -Credential $cred
-Copy-Item .\Lab\Initialize-CPLab.ps1 -Destination C:\Lab\ -ToSession $s
-Invoke-Command -Session $s { & C:\Lab\Initialize-CPLab.ps1 -Reset }
+Copy-Item .\Lab\Initialize-CPLab.ps1 -Destination C:\CertPilotLab\ -ToSession $s
+Invoke-Command -Session $s { & C:\CertPilotLab\Initialize-CPLab.ps1 -Reset }
 ```
 
-De certificaten van het labo verouderen elke dag. `-Reset` zet het labo terug naar de beginsituatie, ook de certificaten die CertPilot ondertussen vernieuwde. Gebruik het voor een demo of een nieuwe testreeks.
+De certificaten van het labo verouderen elke dag. `-Reset` zet het labo terug naar de beginsituatie, ook de certificaten die CertPilot ondertussen bij step-ca of AD CS vernieuwde. Gebruik het voor een demo of een nieuwe testreeks.
 
 ## Projectstructuur
 
@@ -234,14 +295,14 @@ docs\                   leerlogboek en designverslag
 
 Een **provider** levert een certificaat. Ze heeft een functie `Request-CP<Naam>Certificate` met minstens `-DnsName`, en geeft een object van het type `CertPilot.IssuedCertificate` terug, met onder meer `Thumbprint`, `NotAfter`, `PfxPath` en `PfxPassword`.
 
-Er zijn twee providers: `Acme` (bijvoorbeeld step-ca, met DNS-01 of HTTP-01) en `Adcs` (een AD CS Enterprise CA, met een certificaatsjabloon). `Invoke-CPCertificateRenewal` kiest met `-Provider`, anders met `Provider` in de configuratie, en anders `Acme`. Zie het blok `Adcs` in `CertPilot.example.psd1`.
+Er zijn twee providers: `Acme` (bijvoorbeeld step-ca, met DNS-01 of HTTP-01) en `Adcs` (een AD CS Enterprise CA, met een certificaatsjabloon). `Invoke-CPCertificateRenewal` kiest met `-Provider`, anders met `Provider` in de configuratie, en anders `Acme`.
 
 Een **target** is een soort doel waarop een certificaat geïnstalleerd wordt. Het heeft twee vaste functies, die werken in een bestaande sessie naar de server:
 
 - `Get-CP<Naam>Binding -Session <sessie> [-Thumbprint <thumbprint>]`
 - `Set-CP<Naam>Binding -Session <sessie> -OldThumbprint <oud> -NewThumbprint <nieuw>`
 
-Er zijn twee targets: `IIS` en `RDP` (Remote Desktop). Importeren, controleren met TLS en het oude certificaat opruimen doet `Install-CPCertificate` voor elk doel. Standaard zet het elke binding om die het oude certificaat gebruikt, in alle targets; met `-Target` beperk je dat. Een nieuw doel voeg je toe aan de lijst van `-Target` van `Install-CPCertificate`. De afspraken staan ook bovenaan `Providers\Acme.ps1` en `Targets\IIS.ps1`.
+Er zijn twee targets: `IIS` en `RDP` (Remote Desktop). Importeren, controleren met TLS en het oude certificaat opruimen doet `Install-CPCertificate` voor elk doel. Standaard zet het elke binding om die het oude certificaat gebruikt, in alle targets; met `-Target` beperk je dat. Mislukt een target, dan gaan de targets die al omgezet waren, terug. Een nieuw doel voeg je toe aan de lijst van `-Target` van `Install-CPCertificate`. De afspraken staan ook bovenaan `Providers\Acme.ps1` en `Targets\IIS.ps1`.
 
 ## Tests
 
@@ -253,7 +314,7 @@ CertPilot heeft twee soorten tests.
 | Nodig | Niets; ze draaien op elke machine | Het labo: DC1, WEB1 en de interne CA |
 | In CI | Ja, bij elke push | Nee, GitHub kan het labo niet bereiken |
 
-**Unittests** vervangen remoting, IIS, DNS en Posh-ACME door mocks. Waar het kan, voeren ze de echte scriptblokken uit die op de servers draaien, met nagebootste cmdlets.
+**Unittests** vervangen remoting, IIS, DNS, Posh-ACME en `certreq` door mocks. Waar het kan, voeren ze de echte scriptblokken uit die op de servers draaien, met nagebootste cmdlets. Voor de netwerkscan en Remote Desktop draait er een echte TLS-server op localhost, en voor AD CS een test-CA die de aanvraag echt tekent.
 
 ```powershell
 Import-Module Pester -RequiredVersion 5.7.1
@@ -267,11 +328,11 @@ $config.CodeCoverage.Path = '.\CertPilot'
 Invoke-Pester -Configuration $config
 ```
 
-**Integratietests** testen CertPilot tegen het labo: de inventaris van de 15 testsites, een server die niet bestaat, en de volledige keten van aanvragen en installeren. Ze dragen de Pester-tag `Integration` en worden in CI uitgesloten met `Filter.ExcludeTag`. Dat is een bewuste keuze: de pipeline blijft groen en betrouwbaar, en de echte systemen worden lokaal getest.
+**Integratietests** testen CertPilot tegen het labo: de inventaris van de 15 testsites, een server die niet bestaat, en de volledige keten van aanvragen en installeren via ACME. Ze dragen de Pester-tag `Integration` en worden in CI uitgesloten met `Filter.ExcludeTag`. Dat is een bewuste keuze: de pipeline blijft groen en betrouwbaar, en de echte systemen worden lokaal getest. Remote Desktop, AD CS, de netwerkscan, het dashboard en de geplande taak zijn met de hand in het labo getest; de stappen en resultaten staan in het [leerlogboek](docs/leerlogboek.md).
 
 ```powershell
 # Op WEB1, voor een vaste beginsituatie
-Invoke-Command -Session $s { & C:\Lab\Initialize-CPLab.ps1 -Reset }
+Invoke-Command -Session $s { & C:\CertPilotLab\Initialize-CPLab.ps1 -Reset }
 
 # Op de beheer-pc
 Invoke-Pester -Path .\Tests\Integration -Output Detailed
@@ -294,9 +355,13 @@ Bij elke push en pull request voert GitHub Actions PSScriptAnalyzer en de unitte
 |------|---------------|
 | [Posh-ACME](https://poshac.me/docs/) | ACME-client op de beheer-pc |
 | [step-ca](https://smallstep.com/docs/step-ca/) (Docker-image `smallstep/step-ca`) | Interne CA met ACME in het labo |
-| [RFC 8555: ACME](https://www.rfc-editor.org/rfc/rfc8555) | Werking van ACME en de DNS-01-challenge |
+| [RFC 8555: ACME](https://www.rfc-editor.org/rfc/rfc8555) | Werking van ACME, de DNS-01- en de HTTP-01-challenge |
 | CA/Browser Forum, ballot SC-081 [link controleren] | Maximale geldigheid van publieke certificaten: 47 dagen vanaf 2029 |
 | Microsoft, documentatie van de module IISAdministration [link controleren] | IIS-sites en bindings lezen en aanpassen |
+| Microsoft, documentatie van AD CS, `Install-AdcsCertificationAuthority` en `certreq` [link controleren] | De tweede CA in het labo, en aanvragen met een eigen CSR |
+| Microsoft Open Specifications, [MS-RDPBCGR] 2.2.1.1 en 2.2.1.2 [link controleren] | De RDP-aanvraag voor de TLS-handshake |
+| Microsoft, `Win32_TSGeneralSetting` [link controleren] | Het certificaat van Remote Desktop instellen |
+| Microsoft 365, Teams Workflows en het einde van de Office 365-connectors [link controleren] | Meldingen in Teams |
 | [simple-acme](https://simple-acme.com) (opvolger van win-acme) | Vergelijking met een andere ACME-client |
 | [Pester](https://pester.dev) | Unit-tests |
 | [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) | Controle van de code |
