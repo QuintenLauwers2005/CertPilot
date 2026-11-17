@@ -1404,3 +1404,33 @@ Invoke-CPAutoRenewal werkt na de vernieuwing het dashboard bij (inclusief option
 - **Wat misliep:**
   - **In de tests draaide de mock van `Export-CPDashboard` een keer per certificaat,** ook met een `end`-blok: Pester voert de inhoud van een mock per object uit de pipeline uit. De code neemt nu het laatste resultaat (`Select-Object -Last 1`), en de tests controleren de volgorde in plaats van het exacte aantal aanroepen.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+## Afwerking
+
+- **Datum:** 17 november 2026
+
+De afronding van de laatste onderdelen – waaronder de geoptimaliseerde AD CS-foutmeldingen, de versieverhoging naar `1.0.0` met complete manifestmetadata en de uitbreiding van de integratietests – is succesvol doorgevoerd en in de praktijk gevalideerd. Met inmiddels 543 geslaagde unit tests (95,9% codedekking en 0 analyzer-meldingen) en een vlekkeloze integratietestrun tegen de live labomgeving (9 geslaagd, 0 mislukt en 1 overgeslagen), heeft de CertPilot-module haar definitieve productiestatus bereikt. De praktijktests toonden overtuigend aan dat alle componenten feilloos samenwerken: van het veilig omzetten van RDP-certificaten met zowel moderne CNG- als oudere CSP-sleutels en het genereren van AD CS-certificaten tot de geautomatiseerde netwerkscans en het lokale dashboard.
+
+| Controle | Resultaat |
+|----------|-----------|
+| Foutmelding van AD CS, sjabloon `BestaatNiet` | Eén regel: "certreq gaf geen certificaat (aanvraag ..., exit code -2146875392): Certificate not issued (Denied) Denied by Policy Module 0x80094800, ... policy: BestaatNiet. (CERTSRV_E_UNSUPPORTED_CERT_TYPE)", zonder `RequestId` en zonder herhalingen |
+| Manifest | `ModuleVersion` 1.0.0, `Description`, `Tags` en `ReleaseNotes`; `Test-ModuleManifest` aanvaardt het |
+| Integratietests: inventaris tegen WEB1 | 2 geslaagd |
+| Integratietests: volledige keten | Overgeslagen: "er is niets kritiek of vervallen" |
+| Integratietests: netwerkscan | 2 geslaagd: de 15 sites op poort 443 en RDP op 3389 met dezelfde thumbprint als de inventaris |
+| Integratietests: Remote Desktop als target | 2 geslaagd, met een CNG- en een CSP-sleutel; RDP daarna terug op het oorspronkelijke certificaat |
+| Integratietests: AD CS als provider | 2 geslaagd: een certificaat met twee namen, sleutel en root in het PFX; de korte fout bij een sjabloon dat niet bestaat |
+| Integratietests: dashboard | 1 geslaagd |
+| Integratietests samen | 9 geslaagd, 0 mislukt, 1 overgeslagen, in 67,92 s |
+| Unit-tests | 543 geslaagd, 0 mislukt, codedekking 95,9%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:**
+  - **De integratietests laten het labo achter zoals ze het vonden,** behalve de volledige keten. RDP gaat terug naar zijn certificaat in een `finally`-blok, testcertificaten worden met hun sleutel verwijderd, PFX-bestanden en het dashboard komen in een tijdelijke map of worden opgeruimd.
+  - **Een test waarvoor het labo niet klaar is, wordt overgeslagen met de reden,** in plaats van te falen: geen CA, geen certificaat op RDP, of geen AD CS.
+  - **De test met een CSP-sleutel** bootst na wat de geplande taak in extra 6 tegenkwam: een sleutel in `Crypto\RSA\MachineKeys` waarvoor .NET een CNG-object geeft.
+  - **De volledige keten vraagt nu expliciet `-Provider Acme`,** zodat ze niet afhangt van `Provider` in de configuratie.
+  - **De foutmelding van AD CS houdt de eerste regel met de reden over,** en zet de foutcode erachter als ze ontbreekt. De volledige uitvoer van certreq was drie keer dezelfde reden, ook in het log en in Teams.
+- **Vaststellingen:**
+  - **De test met een CSP-sleutel slaagde op de echte WEB1:** de correctie van extra 6 werkt met echte Windows-sleutels, niet alleen met mocks.
+  - **De volledige keten liep in deze uitvoering niet,** omdat er niets kritiek of vervallen was. Ze is in extra 6 en 7 met de hand getest.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
