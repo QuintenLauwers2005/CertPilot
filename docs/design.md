@@ -25,23 +25,29 @@ Ik vergeleek elk onderdeel met dezelfde vijf criteria:
 | # | Onderdeel | Gekozen | Alternatieven | Getest |
 |---|-----------|---------|---------------|--------|
 | 1 | Virtualisatie | VirtualBox | Hyper-V, Azure | Hyper-V: niet beschikbaar |
-| 2 | Certificaatautoriteit | step-ca | Pebble, AD CS, Let's Encrypt | step-ca getest; de andere niet, met reden |
+| 2 | Certificaatautoriteit | step-ca, en AD CS als tweede CA (onderdeel 21) | Pebble, Let's Encrypt | step-ca en AD CS getest; de andere niet, met reden |
 | 3 | Geldigheid van certificaten | 47 dagen | 24 uur, 90 dagen | 24 uur en 47 dagen |
 | 4 | ACME-client | Posh-ACME | simple-acme (win-acme), Certbot | Posh-ACME en simple-acme getest; Certbot niet, met reden |
-| 5 | Validatiemethode | DNS-01 | HTTP-01 | DNS-01 getest; HTTP-01 beredeneerd |
+| 5 | Validatiemethode | DNS-01 als standaard, HTTP-01 als keuze | | Beide |
 | 6 | TXT-record op Windows DNS | Eigen code via `Invoke-Command` | Plugin `Windows` en plugin `Manual` van Posh-ACME | Alle drie |
 | 7 | ACME-stappen aansturen | Bouwstenen van Posh-ACME | `New-PACertificate`, het protocol zelf schrijven | Bouwstenen en `New-PACertificate` |
 | 8 | Parallelle uitvoering | `Invoke-Command` met meerdere servers | `ForEach-Object -Parallel` | Beide |
 | 9 | IIS aansturen | IISAdministration | WebAdministration | Beide |
 | 10 | Certificaat installeren | `CommitChanges`, PFX als bytes | Binding opnieuw maken, PFX kopiëren met `Copy-Item -ToSession` | Gekozen opties; `Copy-Item -ToSession` mislukte in de tests |
-| 11 | Architectuur | Aanvragen en installeren apart, met provider en target | Alles in één functie | Beide gebouwd en getest |
+| 11 | Architectuur | Aanvragen en installeren apart, met providers (ACME, AD CS) en targets (IIS, RDP) | Alles in één functie | Beide gebouwd en getest |
 | 12 | Configuratie | `.psd1` met `Import-PowerShellDataFile` | JSON, alleen parameters | `.psd1` getest |
 | 13 | Interactie | Consolemenu | Out-GridView, WinForms | Menu en Out-GridView; WinForms niet, met reden |
 | 14 | Rapport | ConvertTo-Html | PSWriteHTML | Beide |
 | 15 | Testen en CI | Vaste versies, unittests in CI, integratietests lokaal | Nieuwste versies, alles in CI | Beide pogingen |
 | 16 | Bestaande tools | Een eigen centrale tool | simple-acme, Certify The Web, Keyfactor/Venafi/Sectigo | simple-acme getest |
+| 17 | Geplande taak | Als de gebruiker, alleen als aangemeld, zonder venster (`conhost --headless`) | `SYSTEM`, een bewaard wachtwoord, een venster in de standaardterminal | Venster, `-WindowStyle Hidden`, `conhost` en `conhost --headless` |
+| 18 | Meldingen | Teams Workflows met een webhook | Office 365-connector, e-mail via SMTP of Graph | Teams Workflows; de rest onderzocht |
+| 19 | Netwerkdiscovery | De DNS-zone als bron, eerst TCP en dan TLS | Een IP-bereik, een runspace per eindpunt | Alle |
+| 20 | Tweede target | Remote Desktop via `Win32_TSGeneralSetting` | | Gebouwd en getest |
+| 21 | Tweede CA | AD CS op DC1, eigen CSR met `certreq -submit` | `Get-Certificate`, aanvragen vanaf WEB1, een aparte CA-server | `Get-Certificate` en `certreq -submit` |
+| 22 | Dashboard | Eigen HTML, zonder externe bestanden | PSWriteHTML | Beide (onderdeel 14) |
 
-De onderdelen 2, 4, 5, 6, 10 en 11 zijn uitgebreid beschreven: daar zat het meeste ontwerpwerk. De andere zijn kort.
+De onderdelen 2, 4, 5, 6, 10 en 11 zijn uitgebreid beschreven: daar zat het meeste ontwerpwerk voor het MVP. De onderdelen 17 tot 22 horen bij de extra's. [in eigen woorden herschrijven]
 
 ---
 
@@ -76,12 +82,12 @@ Een gevolg dat ik later tegenkwam: een VM die in VirtualBox op *saved* bleef sta
 | Spreekt ACME | ja | ja | nee, niet zonder extra software | ja |
 | Interne namen zoals `.local` | ja | ja | ja | nee: alleen publieke domeinen |
 | Bedoeld voor | echte interne CA | alleen testen van ACME-clients | Windows-domein | publieke websites |
-| Opzet (K5) | één Docker-container | één Docker-container | extra Windows-server en rol | geen, maar een publiek domein en publieke DNS nodig |
-| Getest | ja (fase A) | nee | nee | nee |
+| Opzet (K5) | één Docker-container | één Docker-container | een rol op een Windows-server (in het labo op DC1) | geen, maar een publiek domein en publieke DNS nodig |
+| Getest | ja (fase A) | nee | ja, later, als tweede CA (extra 7) | nee |
 
-**Waarom ik de andere niet testte:**
+**Waarom ik de andere niet testte voor het MVP:**
 - **Let's Encrypt** geeft geen certificaten uit voor `.local`, en de CA moet de DNS-records op het internet kunnen opzoeken. Mijn labo is niet publiek.
-- **AD CS** spreekt geen ACME. CertPilot zou dan een tweede, eigen manier van aanvragen nodig hebben. Het staat wel als extra in mijn voorstel ("AD CS als tweede CA").
+- **AD CS** spreekt geen ACME. CertPilot zou dan een tweede, eigen manier van aanvragen nodig hebben. Die bouwde ik later als extra 7: zie onderdeel 21.
 - **Pebble** is gemaakt om ACME-clients te testen, niet als echte CA. Ik wilde een CA die zich gedraagt zoals in een echte omgeving.
 
 **Test:** step-ca draait in een Docker-container op de beheer-pc, met een ACME-provisioner. Het root-certificaat is vertrouwd op de pc en op WEB1, gecontroleerd met de SHA-256-vingerafdruk uit de logs. `/health` antwoordt met `ok`.
@@ -92,9 +98,9 @@ Een gevolg dat ik later tegenkwam: een VM die in VirtualBox op *saved* bleef sta
 - **Standaard geeft step-ca certificaten van 24 uur uit** (onderdeel 3).
 - **Vertrouwen:** de pc en WEB1 vertrouwen alles wat deze CA ondertekent, voor elke naam. Een beleid in step-ca dat alleen `certpilot.local` toelaat, zou dat beperken. [beslissen]
 
-**Keuze:** step-ca. Het is de enige optie die ACME spreekt, interne namen aanvaardt en zich als een echte CA gedraagt, met één container om op te zetten. [in eigen woorden herschrijven]
+**Keuze:** step-ca. Het is de enige optie die ACME spreekt, interne namen aanvaardt en zich als een echte CA gedraagt, met één container om op te zetten. AD CS kwam er later bij als tweede CA (onderdeel 21); step-ca blijft de standaard. [in eigen woorden herschrijven]
 
-**Logboek:** "Fase A: step-ca opzetten", "Fase C" (bereikbaarheid via 192.168.56.1), "Fase D1" (gestopte container).
+**Logboek:** "Fase A: step-ca opzetten", "Fase C" (bereikbaarheid via 192.168.56.1), "Fase D1" (gestopte container), "Extra 7".
 
 ### 3. Geldigheid van certificaten
 
@@ -146,15 +152,18 @@ Een gevolg dat ik later tegenkwam: een VM die in VirtualBox op *saved* bleef sta
 | Wat er nodig is | één DNS-server (DC1) die CertPilot kan aanspreken | op **elke** server een binding op poort 80 en een bestand per site |
 | Werkt voor | elke server, ook zonder webserver | alleen servers met een webserver op poort 80 |
 | Past bij een centrale tool | ja: alles vanaf de beheer-pc, naar één DNS-server | minder: CertPilot moet op elke server iets klaarzetten |
-| Getest | ja (fase B, C, D1, D2, F) | nee |
+| Kan wildcards | ja | nee |
+| Getest | ja (fase B, C, D1, D2, F) | ja (extra 3) |
 
 **Redenering:** CertPilot draait centraal en spreekt de servers aan via remoting. De testsites hebben alleen een HTTPS-binding. Voor HTTP-01 zou CertPilot op elke server een extra binding en een bestand moeten zetten, en daarna weer opruimen. Bij DNS-01 maakt CertPilot één TXT-record op DC1, en dat werkt voor elke server.
 
 **Test:** DNS-01 werkte in elke fase. De container van de CA kon de TXT-records via DC1 opzoeken (fase B). In fase F werden zes certificaten na elkaar uitgegeven met DNS-01.
 
-**Keuze:** DNS-01 voor het MVP. HTTP-01 staat als extra in mijn voorstel. [in eigen woorden herschrijven]
+**Test van HTTP-01 (extra 3):** de CA zoekt namen op via DC1, niet via het hosts-bestand van mijn pc. Elke labosite kreeg daarom een A-record op DC1 en een http-binding op poort 80. Het IIS-log van kritiek-01 toonde daarna twee keer `200` op het bestand van de challenge: eerst van de eigen controle van CertPilot, daarna van step-ca.
 
-**Logboek:** "Designkeuze: DNS-01 in plaats van HTTP-01", "Fase B", "Fase D1".
+**Keuze:** DNS-01 blijft de standaard, want het werkt voor elke server en voor wildcards. HTTP-01 is een keuze (`-Challenge Http01` of `Acme.Challenge`) voor wie geen rechten op de DNS-server heeft; het bestand komt op de server uit de inventaris, en een wildcard wordt overgeslagen. [in eigen woorden herschrijven]
+
+**Logboek:** "Designkeuze: DNS-01 in plaats van HTTP-01", "Fase B", "Fase D1", "Extra 3: HTTP-01 als tweede challenge".
 
 ### 6. Het TXT-record maken op Windows DNS
 
@@ -220,7 +229,7 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 | Sleutel op de server | exporteerbaar | niet exporteerbaar | De sleutel kan niet meer van de server gekopieerd worden |
 | Binding omzetten | `Remove-IISSiteBinding` en `New-IISSiteBinding` | `ServerManager` en één `CommitChanges` | De binding verdwijnt nooit, ook niet even; een `CommitChanges` gebeurt helemaal of niet |
 | Controleren | de configuratie van IIS lezen | een echte TLS-verbinding per binding, met de hostnaam als SNI | Wat telt, is wat `http.sys` aan een browser toont |
-| Bij een fout | niets | de bindings terugzetten naar het oude certificaat | Het oude certificaat blijft staan als er iets misgaat |
+| Bij een fout | niets | de bindings terugzetten naar het oude certificaat, en het nieuwe certificaat weer verwijderen als geen binding het nog gebruikt (extra 4) | Het oude certificaat blijft staan, en een mislukte poging laat geen ongebruikt certificaat met sleutel achter |
 | Oud certificaat | altijd verwijderen | alleen met `-RemoveOldCertificate`, en alleen als geen binding het nog gebruikt, met `-DeleteKey` | Zonder `-DeleteKey` bleef de privésleutel als los bestand achter |
 
 **Wat er misliep, en wat ik eruit leerde:**
@@ -232,7 +241,7 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 
 **Keuze:** zie de tabel. [in eigen woorden herschrijven]
 
-**Logboek:** "Fase B" (keten), "Fase D3", "Fase E en F".
+**Logboek:** "Fase B" (keten), "Fase D3", "Fase E en F", "Extra 4: rollback na een mislukte controle".
 
 ---
 
@@ -269,11 +278,11 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 
 **Hoe ik tot de tweede versie kwam:** ik volgde een zelf opgezocht stappenplan dat aanvragen en installeren splitst. Eerst dacht ik dat dat plan van mijn docent kwam; dat was niet zo. Ik hield de nieuwe indeling om de redenen in de tabel, niet omdat het plan het zei.
 
-**Uitbreidbaarheid:** waar een certificaat vandaan komt, staat in `Providers` (nu `Acme.ps1`), en waar het naartoe gaat in `Targets` (nu `IIS.ps1`). Bovenaan elk bestand staat de afspraak. Een andere CA of een ander doel is een nieuw bestand, zonder dat de rest van CertPilot verandert.
+**Uitbreidbaarheid:** waar een certificaat vandaan komt, staat in `Providers` (`Acme.ps1`, `Adcs.ps1`), en waar het naartoe gaat in `Targets` (`IIS.ps1`, `RDP.ps1`). Bovenaan elk bestand staat de afspraak. De extra's 6 en 7 waren de proef op de som: AD CS kwam erbij zonder dat `Install-CPCertificate` veranderde; voor RDP moest `Install-CPCertificate` alleen leren om meerdere targets na elkaar om te zetten (onderdelen 20 en 21).
 
 **Keuze:** twee publieke functies, met providers en targets. [in eigen woorden herschrijven]
 
-**Logboek:** "Fase D4", "Fase E en F".
+**Logboek:** "Fase D4", "Fase E en F", "Extra 6", "Extra 7".
 
 ### 12. Configuratie
 
@@ -291,7 +300,7 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 
 **Waarom ik WinForms niet testte:** een eigen venster vraagt veel code, is niet te testen met Pester, en heeft dezelfde beperking als Out-GridView: een grafisch bureaublad.
 
-**Keuze:** het consolemenu `Start-CPInteractive`. Het werkt overal, ook zonder grafisch bureaublad, en is volledig getest door `Read-Host` te vervangen door een vaste reeks antwoorden. Out-GridView kan later een extra keuze in het menu worden. [in eigen woorden herschrijven]
+**Keuze:** het consolemenu `Start-CPInteractive`. Het werkt overal, ook zonder grafisch bureaublad, en is volledig getest door `Read-Host` te vervangen door een vaste reeks antwoorden. Out-GridView kan later een extra keuze in het menu worden. Het menu kreeg met de extra's keuze 5 (netwerk scannen) en keuze 6 (dashboard openen). [in eigen woorden herschrijven]
 
 **Logboek:** "Stap 3: het menu", "Designtests", test 13.
 
@@ -301,7 +310,7 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 
 **Test:** hetzelfde rapport gemaakt met beide. PSWriteHTML gaf een tabel met zoeken en sorteren, maar het bestand woog 2.723 KB, tegenover 4 KB voor ConvertTo-Html, en de module moest uit de PowerShell Gallery geïnstalleerd worden.
 
-**Keuze:** ConvertTo-Html. Ingebouwd, klein, en het volstaat voor een rapport per uitvoering. PSWriteHTML is een goede kandidaat voor het extra "uitgebreider HTML-dashboard". [in eigen woorden herschrijven]
+**Keuze:** ConvertTo-Html. Ingebouwd, klein, en het volstaat voor een rapport per uitvoering. Voor het dashboard (onderdeel 22) koos ik later niet PSWriteHTML, maar eigen HTML: om dezelfde redenen, grootte en geen extra module. [in eigen woorden herschrijven]
 
 **Logboek:** "Opbouw in drie delen" (Export-CPReport), "Designtests", test 14.
 
@@ -317,11 +326,131 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 - **Twee aanroepen met `-EnableExit`:** het voorstel om `./Lab` met een tweede aanroep te controleren, liet de laatste aanroep de exit code bepalen. Een probleem in `./CertPilot` gevolgd door een schone `./Lab` gaf exit code 0. De workflow verzamelt nu alle bevindingen en faalt op het einde.
 - **Pester 6:** de workflow installeerde de nieuwste Pester, 6.2.0, terwijl ik lokaal 5.7.1 gebruik. In Pester 6 voert een mock met alleen een filter het echte commando niet meer uit; 28 tests faalden alleen op GitHub. De tests werken nu met beide versies, en de workflow legt de versies vast (Pester 5.7.1, PSScriptAnalyzer 1.25.0).
 
+**Nabootsen zonder het labo:** voor de extra's draaien de unittests tegen een echte TLS-server op localhost (discovery), een nagebootste RDP-server die de aanvraag byte per byte controleert (extra 6), en een nagebootste `certreq.exe` met een test-CA die de CSR echt tekent (extra 7). Een PowerShell-functie met de naam `certreq.exe` gaat voor het programma, zodat het echte scriptblok van de provider draait.
+
+**Wat de labotests vonden dat de unittests niet vonden:** de geplande taak die in Windows Terminal afgebroken werd (onderdeel 17), en de sleutel van een geïmporteerde PFX op een andere plaats dan verwacht (onderdeel 20). Beide gedragingen zitten in Windows zelf, en een mock bootst ze niet na.
+
 **Wat de integratietests vonden dat de unittests niet konden vinden:** een kapotte vertrouwensrelatie tussen WEB1 en het domein ("Access is denied", Status `0xC000018D`). Dat is een probleem van de omgeving, niet van de code.
 
 **Keuze:** vaste versies in CI, unittests bij elke push, integratietests lokaal. [in eigen woorden herschrijven]
 
 **Logboek:** "CI-pipeline met PSScriptAnalyzer en Pester", "./Lab in de CI-pipeline", "CI faalde door Pester 6", "Stap 4", "Probleem: WEB1 weigerde het domeinaccount".
+
+---
+
+## Extra's
+
+Na het MVP bouwde ik acht extra's uit mijn voorstel. Elk extra had zijn eigen keuzes; hieronder de belangrijkste. Een extra telde pas als klaar na een test in het labo.
+
+### 17. De geplande taak
+
+**Probleem:** certificaten van 47 dagen moeten regelmatig nagekeken worden, zonder dat iemand eraan moet denken. De taak heeft het accountbestand, het ACME-account van Posh-ACME en het vertrouwen in de CA nodig.
+
+**Alternatieven:**
+
+| | Als de gebruiker, alleen als aangemeld | Als `SYSTEM` | Als de gebruiker, ook als niet aangemeld |
+|--|-----------------------------------------|--------------|------------------------------------------|
+| Accountbestand, Posh-ACME-account en vertrouwen in de CA (`CurrentUser\Root`) | ja: die bestaan voor deze gebruiker | nee: `SYSTEM` kan er niet bij | ja |
+| Windows bewaart een wachtwoord | nee | nee | ja |
+| Getest | ja | nee, met reden | nee, met reden |
+
+**Wat er misliep:** op 16 november werd de taak telkens na ongeveer 2,7 seconden afgebroken (`0xC000013A`), nog voor de module iets logde. Met tijdelijke testtaken bleek: een taak met een venster wordt op Windows 11 in de standaardterminal (Windows Terminal) geopend en daar gesloten, ook met `-WindowStyle Hidden`. Via `conhost.exe` of `conhost.exe --headless` liep de taak door, maar kwam de exit code van pwsh niet meer door.
+
+| | Venster in de standaardterminal | Standaardterminal op "Windows-consolehost" zetten | `conhost.exe --headless` |
+|--|--------------------------------|--------------------------------------------------|--------------------------|
+| Taak loopt door | nee | ja | ja |
+| Hangt af van een instelling op de pc | ja | ja | nee |
+| Venster op het scherm | ja | ja | nee |
+| Exit code in Taakplanner | ja | ja | nee: altijd 0 |
+
+**Keuze:** de taak draait als de gebruiker, alleen als die aangemeld is, en start pwsh zonder venster via `conhost.exe --headless`. Dat de exit code wegvalt, vangen het log, het rapport, het dashboard en de Teams-melding op. In een echte omgeving zou een apart serviceaccount met een eigen accountbestand, Posh-ACME-account en vertrouwen in de CA de taak draaien. [in eigen woorden herschrijven]
+
+**Logboek:** "Extra 1: een geplande taak", "Extra 6", stap 3.
+
+### 18. Meldingen
+
+**Probleem:** een taak die 's ochtends draait, moet laten weten wanneer er iets vernieuwd werd of misliep.
+
+**Alternatieven (onderzocht):**
+
+| | Office 365-connector in Teams | Teams Workflows met een webhook | E-mail via SMTP met wachtwoord | E-mail via Microsoft Graph |
+|--|-------------------------------|----------------------------------|--------------------------------|----------------------------|
+| Beschikbaar | nee: Microsoft schakelde de connectors uit | ja, mijn school laat de sjabloon toe | wordt afgebouwd, en werkt niet met MFA | vraagt een app-registratie bij de school |
+
+**Keuze:** Teams Workflows. Het webhookadres is een geheim: wie het kent, kan in het kanaal posten. Daarom staat het in een bestand buiten de repository, en staat in de configuratie alleen het pad. Het adres komt nooit in het log. Een mislukte melding laat de vernieuwing nooit mislukken. [in eigen woorden herschrijven]
+
+**Logboek:** "Extra 2: meldingen in Teams".
+
+### 19. Netwerkdiscovery
+
+**Probleem:** de inventaris ziet alleen de servers uit `Servers`, via remoting en met een adminaccount. Certificaten op andere toestellen blijven onzichtbaar.
+
+**Alternatieven en test:**
+
+| | IP-bereik scannen | De DNS-zone als bron |
+|--|-------------------|----------------------|
+| SNI | nee: een IP-adres stuurt geen naam mee | ja: de naam uit de zone gaat mee |
+| Sites op WEB1 gevonden | 0: IIS sluit de verbinding zonder naam | alle 15 |
+| Account nodig | nee | alleen om de zone te lezen op DC1 |
+
+Ook de snelheid vroeg een keuze. De eerste versie startte een runspace per eindpunt met `ForEach-Object -Parallel`: 508 eindpunten duurden 18,6 s, en een kortere timeout hielp nauwelijks. Nu worden eerst alle TCP-verbindingen tegelijk gestart, en krijgen alleen de open poorten een TLS-handshake: 4,4 s.
+
+**Keuze:** de zone als bron (een IP-bereik kan ook), zonder remoting naar de toestellen zelf, met hoogstens 1024 adressen per scan. Gevonden servers worden niet automatisch toegevoegd aan `Servers`; dat blijft een keuze van de beheerder. [in eigen woorden herschrijven]
+
+**Logboek:** "Extra 5: netwerkdiscovery".
+
+### 20. Een tweede target: Remote Desktop
+
+**Probleem:** RDP toont standaard een self-signed certificaat. Met RDP als target krijgt het een certificaat van de CA, en wordt het op dezelfde manier vernieuwd. Het toont ook of de afspraak voor targets (onderdeel 11) werkt.
+
+**Keuzes:**
+
+| Deelprobleem | Gekozen | Waarom |
+|--------------|---------|--------|
+| Het certificaat instellen | `Win32_TSGeneralSetting` via CIM | Zo stelt Windows het certificaat van de listener RDP-Tcp in |
+| Leesrecht op de sleutel | NETWORK SERVICE krijgt leesrecht, voor het certificaat ingesteld wordt | Zonder dat recht valt RDP terug op zijn eigen certificaat |
+| Welke targets omzetten | Standaard alle targets die het oude certificaat gebruiken, `-Target` om te beperken | De beheerder moet niet weten waar een certificaat overal gebruikt wordt |
+| Controleren | Eerst de RDP-aanvraag (X.224), dan de TLS-handshake | RDP begint niet meteen met TLS |
+| Een fout bij het tweede target | Het eerste target gaat terug naar het oude certificaat | Geen halve toestand |
+
+**Wat er misliep:** de geplande taak vond de sleutel van een geïmporteerde PFX niet. Zo'n sleutel staat in `Crypto\RSA\MachineKeys`, maar .NET geeft er een CNG-object voor terug, en de code zocht in `Crypto\Keys`. De labotest van stap 2 vond dat niet, omdat `New-SelfSignedCertificate` een echte CNG-sleutel maakt. De rollback zette RDP correct terug. Nu worden beide mappen geprobeerd.
+
+**Keuze:** zie de tabel. De afspraak voor targets hield stand: `Targets\RDP.ps1` heeft dezelfde twee functies als `Targets\IIS.ps1`. `Install-CPCertificate` moest wel leren om meerdere targets na elkaar om te zetten en terug te zetten. [in eigen woorden herschrijven]
+
+**Logboek:** "Extra 6: RDP als tweede target".
+
+### 21. Een tweede CA: AD CS
+
+**Probleem:** veel Windows-omgevingen gebruiken AD CS voor interne certificaten. AD CS spreekt geen ACME (onderdeel 2), dus CertPilot heeft een tweede manier van aanvragen nodig.
+
+**Waar de CA staat:** op DC1. Microsoft raadt een CA op een domeincontroller af, maar het labo heeft geen derde server, en een aparte VM zou meer geheugen en opzetwerk vragen.
+
+**Hoe aanvragen:**
+
+| | `Get-Certificate` in `LocalMachine` | `Get-Certificate` in `CurrentUser` | `certreq` vanaf WEB1 via remoting | Eigen CSR, `certreq -submit` op de CA-server |
+|--|-------------------------------------|------------------------------------|----------------------------------|---------------------------------------------|
+| Resultaat | geweigerd: de aanvraag gebeurt als de computer, zonder recht *Enroll* | geweigerd: de client geeft een computersjabloon niet aan een gebruiker | niet getest: een remote sessie kan het account niet doorgeven aan een derde server (double hop) | `Issued` |
+| Getest | ja | ja | nee, met reden | ja |
+
+**Welke CA:** een instelling `Provider` in de configuratie (`Acme` of `Adcs`), met `-Provider` als voorrang. Het alternatief, per certificaat de CA kiezen die het uitgaf, is slimmer maar ingewikkelder.
+
+**Test:** de geplande taak vernieuwde na een lab-reset 6 certificaten met AD CS, zonder fouten. Een aanvraag duurde ongeveer een seconde, tegenover ongeveer 15 seconden met DNS-01. De certificaten zijn 2 jaar geldig (sjabloon `WebServer`).
+
+**Keuze:** de sleutel en de CSR komen van CertPilot zelf, en de CSR wordt op de CA-server ingediend. Zo geeft de provider hetzelfde terug als die voor ACME: een PFX met wachtwoord. `Install-CPCertificate`, de targets, het menu en de taak veranderden niet. [in eigen woorden herschrijven]
+
+**Logboek:** "Extra 7: AD CS als tweede CA".
+
+### 22. Dashboard
+
+**Alternatieven:** PSWriteHTML of eigen HTML (zie onderdeel 14 voor de vergelijking).
+
+**Keuze:** eigen HTML in één bestand, zonder externe bestanden: 12 tot 19 KB, tegenover 2,7 MB met PSWriteHTML, en zonder module om te installeren voor de geplande taak. Sorteren en filteren doet een klein stuk JavaScript. De geschiedenis komt uit wat CertPilot al bewaart: de CSV-rapporten voor de trend, het log voor de laatste uitvoeringen.
+
+**Veiligheid:** een naam in een certificaat kan van iemand anders komen, zeker bij de netwerkscan. Elke waarde wordt HTML-gecodeerd, en een Content-Security-Policy verbiedt alles van buiten. Een test controleert dat `<script>` als tekst verschijnt.
+
+**In de keten:** de geplande taak werkt het dashboard bij na elke uitvoering. Een mislukt dashboard laat de vernieuwing niet mislukken. [in eigen woorden herschrijven]
+
+**Logboek:** "Extra 8: een HTML-dashboard".
 
 ---
 
