@@ -62,6 +62,16 @@ BeforeAll {
                 'Certificate not issued (Denied) Denied by Policy Module'
                 $global:LASTEXITCODE = 2
             }
+            'TemplateLab' {
+                # De echte uitvoer uit het labo, met een sjabloon dat niet bestaat.
+                'RequestId: 5'
+                'RequestId: "5"'
+                'Certificate not issued (Denied) Denied by Policy Module  0x80094800, The request was for a certificate template that is not supported by the Active Directory Certificate Services policy: BestaatNiet.'
+                'The requested certificate template is not supported by this CA. 0x80094800 (-2146875392 CERTSRV_E_UNSUPPORTED_CERT_TYPE)'
+                'Certificate Request Processor: The requested certificate template is not supported by this CA. 0x80094800 (-2146875392 CERTSRV_E_UNSUPPORTED_CERT_TYPE)'
+                'Denied by Policy Module  0x80094800, The request was for a certificate template that is not supported by the Active Directory Certificate Services policy: BestaatNiet.'
+                $global:LASTEXITCODE = -2146875392
+            }
         }
     }
 
@@ -139,7 +149,15 @@ Describe 'Request-CPAdcsCertificate' {
     It 'geeft de reden als de CA weigert' {
         $script:certreqMode = 'Denied'
         { Request-CPAdcsCertificate -DnsName 'web.certpilot.local' -CertificationAuthority $authority -Confirm:$false } |
-            Should -Throw -ExpectedMessage '*certreq gaf geen certificaat (exit code 2):*Denied by Policy Module*'
+            Should -Throw -ExpectedMessage 'AD CS-aanvraag voor web.certpilot.local mislukt: certreq gaf geen certificaat (aanvraag 8, exit code 2): Certificate not issued (Denied) Denied by Policy Module'
+    }
+
+    It 'geeft de reden maar een keer, met de foutcode, ook als certreq ze herhaalt' {
+        $script:certreqMode = 'TemplateLab'
+        { Request-CPAdcsCertificate -DnsName 'adcs-fout.certpilot.local' -CertificationAuthority $authority -Template 'BestaatNiet' -Confirm:$false } |
+            Should -Throw -ExpectedMessage ('AD CS-aanvraag voor adcs-fout.certpilot.local mislukt: certreq gaf geen certificaat (aanvraag 5, exit code -2146875392): ' +
+                'Certificate not issued (Denied) Denied by Policy Module 0x80094800, The request was for a certificate template that is not supported by the Active Directory Certificate Services policy: BestaatNiet. ' +
+                '(CERTSRV_E_UNSUPPORTED_CERT_TYPE)')
     }
 
     It 'weigert een certificaat dat niet bij de sleutel past' {

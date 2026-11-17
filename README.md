@@ -328,7 +328,15 @@ $config.CodeCoverage.Path = '.\CertPilot'
 Invoke-Pester -Configuration $config
 ```
 
-**Integratietests** testen CertPilot tegen het labo: de inventaris van de 15 testsites, een server die niet bestaat, en de volledige keten van aanvragen en installeren via ACME. Ze dragen de Pester-tag `Integration` en worden in CI uitgesloten met `Filter.ExcludeTag`. Dat is een bewuste keuze: de pipeline blijft groen en betrouwbaar, en de echte systemen worden lokaal getest. Remote Desktop, AD CS, de netwerkscan, het dashboard en de geplande taak zijn met de hand in het labo getest; de stappen en resultaten staan in het [leerlogboek](docs/leerlogboek.md).
+**Integratietests** testen CertPilot tegen het labo:
+- de inventaris van de 15 testsites, en een server die niet bestaat;
+- de volledige keten van aanvragen en installeren via ACME;
+- de netwerkscan, vergeleken met de inventaris;
+- Remote Desktop omzetten naar een testcertificaat en weer terug, met een CNG- en een CSP-sleutel;
+- een aanvraag bij AD CS, en de fout bij een sjabloon dat niet bestaat;
+- het dashboard met de echte gegevens.
+
+Behalve de volledige keten laten ze het labo achter zoals ze het vonden. Een test waarvoor het labo niet klaar is (geen CA, geen RDP, geen AD CS), wordt overgeslagen met de reden erbij. Ze dragen de Pester-tag `Integration` en worden in CI uitgesloten met `Filter.ExcludeTag`. Dat is een bewuste keuze: de pipeline blijft groen en betrouwbaar, en de echte systemen worden lokaal getest. De geplande taak is met de hand in het labo getest; de stappen en resultaten staan in het [leerlogboek](docs/leerlogboek.md).
 
 ```powershell
 # Op WEB1, voor een vaste beginsituatie

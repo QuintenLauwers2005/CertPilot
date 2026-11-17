@@ -147,8 +147,20 @@ function Request-CPAdcsCertificate {
             if ($response.Output -match '(?i)pending|Taken Under Submission') {
                 throw ('de aanvraag {0} wacht op goedkeuring door een beheerder van de CA.' -f $requestId)
             }
-            $lines = @($response.Output -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-            throw ('certreq gaf geen certificaat (exit code {0}): {1}' -f $response.ExitCode, ($lines -join ' '))
+            # certreq herhaalt de reden in verschillende vormen. Alleen de eerste regel met
+            # de reden, zonder RequestId en zonder herhalingen; de foutcode erbij als ze ontbreekt.
+            $lines = @($response.Output -split "`n" |
+                    ForEach-Object { (($_ -replace '^\s*Certificate Request Processor:\s*', '') -replace '\s+', ' ').Trim() } |
+                    Where-Object { $_ -and $_ -notmatch '^RequestId:' } |
+                    Select-Object -Unique)
+            $reason = if ($lines.Count -gt 0) { $lines[0] } else { 'geen uitvoer' }
+            if ($response.Output -match '\b(CERTSRV_E_\w+)') {
+                $code = $Matches[1]
+                if (-not $reason.Contains($code)) {
+                    $reason = '{0} ({1})' -f $reason, $code
+                }
+            }
+            throw ('certreq gaf geen certificaat (aanvraag {0}, exit code {1}): {2}' -f $requestId, $response.ExitCode, $reason)
         }
 
         # 3. Certificaat en sleutel samen, met de keten, in een PFX-bestand.
