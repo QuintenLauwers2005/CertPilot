@@ -752,14 +752,18 @@ Describe 'Start-CPGui' {
             $script:window = $window
             $window
         }
-        Mock Get-Credential -ModuleName CertPilot { [System.Management.Automation.PSCredential]::new('lab\admin', (ConvertTo-SecureString 'x' -AsPlainText -Force)) }
+        Mock Get-Credential -ModuleName CertPilot { throw 'het venster vraagt geen account in de console' }
+        $script:existing = Join-Path $TestDrive 'CertPilot.psd1'
+        Set-Content -LiteralPath $script:existing -Value '@{}'
     }
 
-    It 'vraagt een account, toont het venster en logt start en einde' -Skip:(-not $script:canShowWpf) {
-        Start-CPGui
+    It 'toont het venster met het eigen Windows-account, en logt start en einde' -Skip:(-not $script:canShowWpf) {
+        Start-CPGui -ConfigurationPath $script:existing
         $script:window.Shown | Should -BeTrue
-        Should -Invoke Get-Credential -ModuleName CertPilot -Times 1 -Exactly
-        Should -Invoke Initialize-CPGui -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Credential.UserName -eq 'lab\admin' }
+        Should -Invoke Get-Credential -ModuleName CertPilot -Times 0 -Exactly
+        Should -Invoke Initialize-CPGui -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+            $Credential -eq [System.Management.Automation.PSCredential]::Empty -and -not $FirstRun -and $ConfigurationFile -eq $script:existing
+        }
         Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Venster gestart' }
         Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Message -eq 'Venster gesloten' }
         InModuleScope CertPilot { $script:CPGui } | Should -BeNullOrEmpty
@@ -767,15 +771,416 @@ Describe 'Start-CPGui' {
 
     It 'gebruikt een meegegeven account en configuratie' -Skip:(-not $script:canShowWpf) {
         $credential = [System.Management.Automation.PSCredential]::new('lab\ander', (ConvertTo-SecureString 'x' -AsPlainText -Force))
-        Start-CPGui -Credential $credential -ConfigurationPath 'C:\test.psd1'
-        Should -Invoke Get-Credential -ModuleName CertPilot -Times 0 -Exactly
-        Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Path -eq 'C:\test.psd1' }
-        Should -Invoke Initialize-CPGui -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $ConfigurationPath -eq 'C:\test.psd1' -and $Credential.UserName -eq 'lab\ander' }
+        Start-CPGui -Credential $credential -ConfigurationPath $script:existing
+        Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Path -eq $script:existing }
+        Should -Invoke Initialize-CPGui -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $ConfigurationPath -eq $script:existing -and $Credential.UserName -eq 'lab\ander' }
+    }
+
+    It 'opent zonder configuratiebestand op Instellingen, met een lege configuratie' -Skip:(-not $script:canShowWpf) {
+        $missing = Join-Path $TestDrive 'Nieuw\CertPilot.psd1'
+        Start-CPGui -ConfigurationPath $missing
+        Should -Invoke Import-CPConfiguration -ModuleName CertPilot -Times 0 -Exactly
+        Should -Invoke Initialize-CPGui -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+            $FirstRun -and $ConfigurationFile -eq $missing -and @($Configuration.Servers).Count -eq 0 -and $Configuration.WarningDays -eq 16
+        }
+        Test-Path -LiteralPath $missing | Should -BeFalse
     }
 
     It 'opent geen venster als de configuratie fout is' {
         Mock Import-CPConfiguration -ModuleName CertPilot { throw 'Servers ontbreekt' }
-        { Start-CPGui } | Should -Throw -ExpectedMessage 'Servers ontbreekt'
+        { Start-CPGui -ConfigurationPath $script:existing } | Should -Throw -ExpectedMessage 'Servers ontbreekt'
         Should -Invoke Import-CPGuiWindow -ModuleName CertPilot -Times 0 -Exactly
+    }
+}
+
+Describe 'Get-CPGuiDefaultConfiguration' {
+    It 'heeft geen servers, de standaarddrempels, en de mappen naast de map van het bestand' {
+        $file = Join-Path $TestDrive 'Module\Config\CertPilot.psd1'
+        $configuration = InModuleScope CertPilot -Parameters @{ File = $file } { param($File) Get-CPGuiDefaultConfiguration -Path $File }
+        @($configuration.Servers).Count | Should -Be 0
+        $configuration.CriticalDays | Should -Be 7
+        $configuration.WarningDays | Should -Be 16
+        $configuration.LogPath | Should -Be (Join-Path $TestDrive 'Module\logs')
+        $configuration.ReportPath | Should -Be (Join-Path $TestDrive 'Module\reports')
+        $configuration.Discovery | Should -BeNullOrEmpty
+    }
+
+    It 'is hetzelfde standaardbestand als dat van Import-CPConfiguration' {
+        InModuleScope CertPilot { Get-CPGuiDefaultConfigurationPath } |
+            Should -Be (Join-Path -Path (Get-Module CertPilot).ModuleBase -ChildPath 'Config\CertPilot.psd1')
+    }
+}
+
+Describe 'Get-CPGuiTaskStatus' {
+    BeforeEach {
+        $script:task = [PSCustomObject]@{ State = 'Ready'; Triggers = @([PSCustomObject]@{ StartBoundary = '2026-11-18T07:00:00' }) }
+        $script:info = [PSCustomObject]@{ LastRunTime = [datetime]'2026-11-18 07:00:12'; LastTaskResult = 0 }
+        Mock Get-ScheduledTask -ModuleName CertPilot { $script:task }
+        Mock Get-ScheduledTaskInfo -ModuleName CertPilot { $script:info }
+    }
+
+    It 'zegt dat er geen taak is' {
+        Mock Get-ScheduledTask -ModuleName CertPilot { }
+        $status = InModuleScope CertPilot { Get-CPGuiTaskStatus }
+        $status.Exists | Should -BeFalse
+        $status.Text | Should -Be 'Er is nog geen geplande taak.'
+    }
+
+    It 'beschrijft de taak, het uur en de laatste uitvoering: <Name>' -ForEach @(
+        @{ Name = 'geslaagd'; Result = 0; Expected = 'De taak bestaat: elke dag om 07:00. Laatste uitvoering: 18/11 07:00, geslaagd.' }
+        @{ Name = 'niet alles gelukt'; Result = 1; Expected = '*18/11 07:00, niet alles gelukt (zie het log).' }
+        @{ Name = 'gestopt'; Result = 2; Expected = '*gestopt door een fout (zie het log).' }
+        @{ Name = 'een andere code'; Result = 2147942402; Expected = '*code 2147942402.' }
+    ) {
+        $script:info.LastTaskResult = $Result
+        $status = InModuleScope CertPilot { Get-CPGuiTaskStatus }
+        $status.Exists | Should -BeTrue
+        $status.At | Should -Be '07:00'
+        $status.Text | Should -BeLike $Expected
+        Should -Invoke Get-ScheduledTask -ModuleName CertPilot -ParameterFilter { $TaskPath -eq '\CertPilot\' -and $TaskName -eq 'CertPilot vernieuwing' }
+    }
+
+    It 'zegt het als de taak nog nooit liep, of uit staat' {
+        $script:info.LastRunTime = [datetime]'1999-11-30'
+        $script:task.State = 'Disabled'
+        (InModuleScope CertPilot { Get-CPGuiTaskStatus }).Text | Should -Be 'De taak bestaat: elke dag om 07:00. Laatste uitvoering: nog niet uitgevoerd. De taak staat uit.'
+    }
+}
+
+Describe 'Instellingen in het venster' -Skip:(-not $script:canShowWpf) {
+    BeforeEach {
+        Mock Write-CPLog -ModuleName CertPilot { }
+        Mock Invoke-Item -ModuleName CertPilot { }
+        Mock Get-CPGuiTaskStatus -ModuleName CertPilot { [PSCustomObject]@{ Exists = $script:taskExists; At = '06:30'; Text = 'taakstatus' } }
+        Mock Show-CPGuiMessageBox -ModuleName CertPilot { $script:messageText = $Text; $script:answer }
+        Mock Invoke-CPGuiJob -ModuleName CertPilot {
+            $script:jobScript = $ScriptBlock
+            $script:jobParameters = $Parameters
+            $script:jobCount++
+            & $OnComplete $script:jobResult $script:jobMessages
+        }
+        $script:taskExists = $false
+        $script:answer = 'Yes'
+        $script:messageText = $null
+        $script:jobCount = 0
+        $script:jobResult = @()
+        $script:jobMessages = @()
+        $script:file = Join-Path $TestDrive 'Config\CertPilot.psd1'
+        $script:configuration = [PSCustomObject]@{
+            Path = $script:file; Servers = [string[]]@('WEB1'); CriticalDays = 7; WarningDays = 16
+            LogPath = 'C:\CertPilot\logs'; ReportPath = 'C:\CertPilot\reports'; Discovery = $null
+        }
+        $script:open = {
+            param([switch]$FirstRun)
+            InModuleScope CertPilot -Parameters @{ Configuration = $script:configuration; File = $script:file; FirstRun = [bool]$FirstRun } {
+                param($Configuration, $File, $FirstRun)
+                Initialize-CPGui -Window (Import-CPGuiWindow) -Configuration $Configuration -ConfigurationFile $File -FirstRun:$FirstRun
+            }
+            InModuleScope CertPilot { $script:CPGui }
+        }
+        $script:click = {
+            param($button)
+            $button.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+        }
+        $script:gui = & $script:open
+    }
+
+    It 'vult het tabblad met de configuratie en het account' {
+        $c = $script:gui.Controls
+        @($script:gui.ServerItems) | Should -Be @('WEB1')
+        $c.CriticalDaysBox.Text | Should -Be '7'
+        $c.WarningDaysBox.Text | Should -Be '16'
+        $c.LogPathBox.Text | Should -Be 'C:\CertPilot\logs'
+        $c.ConfigPathText.Text | Should -BeLike "Configuratiebestand: $($script:file).*"
+        $c.WelcomePanel.Visibility | Should -Be 'Collapsed'
+        $c.AccountText.Text | Should -BeLike 'Het venster gebruikt je eigen Windows-account*'
+        $c.TestConnectionButton.IsEnabled | Should -BeTrue
+    }
+
+    It 'toont een welkom bij een eerste start, en start geen inventaris zonder servers' {
+        $script:configuration.Servers = [string[]]@()
+        $gui = & $script:open -FirstRun
+        $gui.Controls.WelcomePanel.Visibility | Should -Be 'Visible'
+        $gui.Controls.ConfigPathText.Text | Should -Be "Opslaan maakt het configuratiebestand $($script:file)."
+        $gui.Controls.SubtitleText.Text | Should -Be 'Nog geen servers ingesteld'
+        $gui.Controls.ReloadButton.IsEnabled | Should -BeFalse
+        $gui.Controls.TestConnectionButton.IsEnabled | Should -BeFalse
+        InModuleScope CertPilot { Invoke-CPGuiInventory }
+        $script:jobCount | Should -Be 0
+        $gui.Controls.StatusText.Text | Should -Be 'Er zijn nog geen servers. Voeg ze toe bij Instellingen, en klik op Opslaan.'
+    }
+
+    Context 'servers' {
+        It 'voegt een server toe met de knop, en maakt het veld leeg' {
+            $script:gui.Controls.ServerBox.Text = ' web2.contoso.local '
+            & $script:click $script:gui.Controls.AddServerButton
+            @($script:gui.ServerItems) | Should -Be @('WEB1', 'web2.contoso.local')
+            $script:gui.Controls.ServerBox.Text | Should -Be ''
+            $script:gui.Controls.StatusText.Text | Should -Be 'web2.contoso.local toegevoegd. Test de verbinding, en klik op Opslaan.'
+        }
+
+        It 'voegt een server toe met Enter' {
+            $script:gui.Controls.ServerBox.Text = '10.0.0.5'
+            $key = [System.Windows.Input.KeyEventArgs]::new([System.Windows.Input.Keyboard]::PrimaryDevice,
+                [System.Windows.Interop.HwndSource]::new(0, 0, 0, 0, 0, 'test', [IntPtr]::Zero), 0, [System.Windows.Input.Key]::Return)
+            $key.RoutedEvent = [System.Windows.Input.Keyboard]::KeyDownEvent
+            $script:gui.Controls.ServerBox.RaiseEvent($key)
+            @($script:gui.ServerItems) | Should -Contain '10.0.0.5'
+        }
+
+        It 'voegt deze pc toe als localhost' {
+            & $script:click $script:gui.Controls.LocalhostButton
+            @($script:gui.ServerItems) | Should -Be @('WEB1', 'localhost')
+        }
+
+        It 'weigert <Name>' -ForEach @(
+            @{ Name = 'een leeg veld'; Text = '  '; Expected = 'Typ eerst de naam of het IP-adres van een server.' }
+            @{ Name = 'een naam met een spatie'; Text = 'web 1'; Expected = '"web 1" is geen geldige servernaam*' }
+            @{ Name = 'een server die er al staat'; Text = 'web1'; Expected = 'web1 staat al in de lijst.' }
+        ) {
+            $script:gui.Controls.ServerBox.Text = $Text
+            & $script:click $script:gui.Controls.AddServerButton
+            @($script:gui.ServerItems) | Should -Be @('WEB1')
+            $script:gui.Controls.StatusText.Text | Should -BeLike $Expected
+        }
+
+        It 'verwijdert de geselecteerde servers' {
+            & $script:click $script:gui.Controls.LocalhostButton
+            $script:gui.Controls.ServerList.SelectedItems.Add('WEB1')
+            & $script:click $script:gui.Controls.RemoveServerButton
+            @($script:gui.ServerItems) | Should -Be @('localhost')
+        }
+    }
+
+    Context 'verbinding testen' {
+        It 'test de servers uit de lijst, ook als ze nog niet opgeslagen zijn, en toont de uitleg' {
+            & $script:click $script:gui.Controls.LocalhostButton
+            $script:jobResult = @(
+                [PSCustomObject]@{ ComputerName = 'WEB1'; Status = 'OK'; Message = 'Verbonden als administrator. IIS draait.' }
+                [PSCustomObject]@{ ComputerName = 'localhost'; Status = 'Fout'; Message = 'Remoting staat niet aan op deze pc.' }
+            )
+            & $script:click $script:gui.Controls.TestConnectionButton
+            $script:jobParameters.ComputerName | Should -Be @('WEB1', 'localhost')
+            $script:gui.ConnectionRows.Count | Should -Be 2
+            $script:gui.Controls.ConnectionGrid.Visibility | Should -Be 'Visible'
+            $script:gui.Controls.StatusText.Text | Should -Be 'Verbinding in orde met 1 van 2 server(s). De uitleg staat in de tabel.'
+        }
+
+        It 'zegt het als alles in orde is' {
+            $script:jobResult = @([PSCustomObject]@{ ComputerName = 'WEB1'; Status = 'OK'; Message = 'ok' })
+            & $script:click $script:gui.Controls.TestConnectionButton
+            $script:gui.Controls.StatusText.Text | Should -Be 'Verbinding in orde met alle 1 server(s).'
+        }
+
+        It 'toont een fout van de taak zelf' {
+            $script:jobMessages = @('runspace kapot')
+            & $script:click $script:gui.Controls.TestConnectionButton
+            $script:gui.Controls.ConnectionGrid.Visibility | Should -Be 'Collapsed'
+            $script:gui.Controls.StatusText.Text | Should -Be 'De verbindingstest gaf geen resultaat: runspace kapot'
+        }
+
+        It 'roept Test-CPServerConnection aan in de taak, met het account' {
+            Mock Test-CPServerConnection -ModuleName CertPilot { "getest: $($ComputerName -join ',') als $($Credential.UserName)" }
+            InModuleScope CertPilot { $script:CPGui.Credential = [System.Management.Automation.PSCredential]::new('lab\admin', (ConvertTo-SecureString 'x' -AsPlainText -Force)) }
+            & $script:click $script:gui.Controls.TestConnectionButton
+            $call = @{ ScriptBlock = $script:jobScript; Parameters = $script:jobParameters }
+            InModuleScope CertPilot -Parameters @{ Call = $call } {
+                param($Call)
+                & $Call.ScriptBlock -ComputerName $Call.Parameters.ComputerName -Credential $Call.Parameters.Credential
+            } | Should -Be 'getest: WEB1 als lab\admin'
+        }
+    }
+
+    Context 'opslaan' {
+        BeforeEach {
+            Mock Save-CPConfiguration -ModuleName CertPilot {
+                $script:saved = $Value
+                [PSCustomObject]@{ Path = $Path; Servers = [string[]]$Value.Servers; CriticalDays = 5; WarningDays = 30; LogPath = 'C:\CertPilot\logs'; ReportPath = 'C:\CertPilot\reports'; Discovery = $null }
+            }
+            $script:saved = $null
+        }
+
+        It 'schrijft servers en drempels, laat een ongewijzigde map weg, en laadt de inventaris opnieuw' {
+            & $script:click $script:gui.Controls.LocalhostButton
+            $script:gui.Controls.CriticalDaysBox.Text = '5'
+            $script:gui.Controls.WarningDaysBox.Text = ' 30 '
+            & $script:click $script:gui.Controls.SaveSettingsButton
+
+            Should -Invoke Save-CPConfiguration -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Path -eq $script:file }
+            $script:saved.Servers | Should -Be @('WEB1', 'localhost')
+            $script:saved.CriticalDays | Should -Be 5
+            $script:saved.WarningDays | Should -Be 30
+            $script:saved.ContainsKey('LogPath') | Should -BeFalse
+            $script:gui = InModuleScope CertPilot { $script:CPGui }
+            $script:gui.Configuration.CriticalDays | Should -Be 5
+            $script:gui.Controls.SubtitleText.Text | Should -Be 'Servers: WEB1, localhost'
+            $script:gui.Controls.SettingsErrorText.Visibility | Should -Be 'Collapsed'
+            $script:jobCount | Should -Be 1
+        }
+
+        It 'schrijft een map als ze veranderd is' {
+            $script:gui.Controls.ReportPathBox.Text = 'D:\rapporten'
+            & $script:click $script:gui.Controls.SaveSettingsButton
+            $script:saved.ReportPath | Should -Be 'D:\rapporten'
+        }
+
+        It 'na een eerste start: geen welkom meer' {
+            $script:configuration.Servers = [string[]]@()
+            $gui = & $script:open -FirstRun
+            & $script:click $gui.Controls.LocalhostButton
+            & $script:click $gui.Controls.SaveSettingsButton
+            $gui = InModuleScope CertPilot { $script:CPGui }
+            $gui.FirstRun | Should -BeFalse
+            $gui.Controls.WelcomePanel.Visibility | Should -Be 'Collapsed'
+        }
+
+        It 'slaat niet op en toont de problemen: <Name>' -ForEach @(
+            @{ Name = 'geen servers'; Servers = @(); Critical = '7'; Warning = '16'; Expected = '*Voeg minstens een server toe*' }
+            @{ Name = 'geen getal'; Servers = @('WEB1'); Critical = 'zeven'; Warning = '16'; Expected = 'Kritiek: geef een aantal dagen tussen 1 en 3650.' }
+            @{ Name = 'buiten de grenzen'; Servers = @('WEB1'); Critical = '7'; Warning = '4000'; Expected = 'Waarschuwing: geef een aantal dagen tussen 1 en 3650.' }
+            @{ Name = 'Kritiek niet kleiner'; Servers = @('WEB1'); Critical = '20'; Warning = '16'; Expected = 'Kritiek moet minder dagen zijn dan Waarschuwing.' }
+        ) {
+            $script:gui.ServerItems.Clear()
+            foreach ($server in $Servers) { $script:gui.ServerItems.Add($server) }
+            $script:gui.Controls.CriticalDaysBox.Text = $Critical
+            $script:gui.Controls.WarningDaysBox.Text = $Warning
+            & $script:click $script:gui.Controls.SaveSettingsButton
+            Should -Invoke Save-CPConfiguration -ModuleName CertPilot -Times 0 -Exactly
+            $script:gui.Controls.SettingsErrorText.Visibility | Should -Be 'Visible'
+            $script:gui.Controls.SettingsErrorText.Text | Should -BeLike $Expected
+        }
+
+        It 'toont een fout van Save-CPConfiguration, en houdt de oude configuratie' {
+            Mock Save-CPConfiguration -ModuleName CertPilot { throw 'Toegang tot het bestand geweigerd' }
+            & $script:click $script:gui.Controls.SaveSettingsButton
+            $script:gui.Controls.SettingsErrorText.Text | Should -Be 'Toegang tot het bestand geweigerd'
+            (InModuleScope CertPilot { $script:CPGui.Configuration }).WarningDays | Should -Be 16
+            $script:jobCount | Should -Be 0
+        }
+    }
+
+    Context 'account' {
+        It 'gebruikt het ingevulde account, en maakt het wachtwoordveld leeg' {
+            $script:gui.Controls.AccountUserBox.Text = ' CONTOSO\admin '
+            $script:gui.Controls.AccountPasswordBox.Password = 'geheim'
+            & $script:click $script:gui.Controls.AccountUseButton
+            $credential = InModuleScope CertPilot { $script:CPGui.Credential }
+            $credential.UserName | Should -Be 'CONTOSO\admin'
+            $credential.GetNetworkCredential().Password | Should -Be 'geheim'
+            $script:gui.Controls.AccountPasswordBox.Password | Should -Be ''
+            $script:gui.Controls.AccountText.Text | Should -BeLike 'Het venster gebruikt het account CONTOSO\admin.*'
+        }
+
+        It 'vraagt gebruiker en wachtwoord als er een ontbreekt' {
+            $script:gui.Controls.AccountUserBox.Text = 'CONTOSO\admin'
+            & $script:click $script:gui.Controls.AccountUseButton
+            InModuleScope CertPilot { $script:CPGui.Credential } | Should -Be ([System.Management.Automation.PSCredential]::Empty)
+            $script:gui.Controls.StatusText.Text | Should -BeLike 'Vul een gebruiker en een wachtwoord in*'
+        }
+
+        It 'gaat terug naar het eigen Windows-account' {
+            InModuleScope CertPilot { $script:CPGui.Credential = [System.Management.Automation.PSCredential]::new('lab\admin', (ConvertTo-SecureString 'x' -AsPlainText -Force)) }
+            & $script:click $script:gui.Controls.AccountWindowsButton
+            InModuleScope CertPilot { $script:CPGui.Credential } | Should -Be ([System.Management.Automation.PSCredential]::Empty)
+            $script:gui.Controls.AccountText.Text | Should -BeLike 'Het venster gebruikt je eigen Windows-account*'
+        }
+    }
+
+    Context 'rapport' {
+        BeforeEach {
+            $script:jobResult = @(New-StatusItem -Name 'ok-01' -DaysRemaining 200 -Status 'OK')
+            & $script:click $script:gui.Controls.ReloadButton
+        }
+
+        It 'maakt het rapport met de getoonde inventaris en opent het HTML-bestand' {
+            Mock Export-CPReport -ModuleName CertPilot { [System.IO.FileInfo]'C:\r\r.csv'; [System.IO.FileInfo]'C:\r\r.html' }
+            $script:gui.Controls.ReportButton.IsEnabled | Should -BeTrue
+            & $script:click $script:gui.Controls.ReportButton
+            Should -Invoke Export-CPReport -ModuleName CertPilot -Times 1 -Exactly
+            Should -Invoke Invoke-Item -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'C:\r\r.html' }
+            $script:gui.Controls.StatusText.Text | Should -Be 'Rapport geschreven: C:\r\r.html (en .csv)'
+        }
+
+        It 'toont een fout van het rapport' {
+            Mock Export-CPReport -ModuleName CertPilot { throw 'schijf vol' }
+            & $script:click $script:gui.Controls.ReportButton
+            $script:gui.Controls.StatusText.Text | Should -Be 'Het rapport werd niet geschreven: schijf vol'
+            Should -Invoke Invoke-Item -ModuleName CertPilot -Times 0 -Exactly
+        }
+    }
+
+    It 'wijst bij een onbereikbare server naar Verbinding testen' {
+        $script:jobMessages = @('Server WEB1 mislukt: Access is denied.')
+        & $script:click $script:gui.Controls.ReloadButton
+        $script:gui.Controls.WarningText.Text | Should -BeLike '*Tip: bij Instellingen test "Verbinding testen" elke server*'
+    }
+
+    Context 'geplande taak' {
+        BeforeEach {
+            Mock Register-CPScheduledTask -ModuleName CertPilot { }
+            Mock Unregister-CPScheduledTask -ModuleName CertPilot { }
+            # TestDrive blijft binnen een Context bestaan: elke test een eigen bestand.
+            $script:accountFile = Join-Path $TestDrive ('Account\{0}.xml' -f [guid]::NewGuid().ToString('N'))
+            $script:register = {
+                InModuleScope CertPilot -Parameters @{ File = $script:accountFile } { param($File) Invoke-CPGuiTaskRegistration -AccountFile $File }
+            }
+            InModuleScope CertPilot { $script:CPGui.Credential = [System.Management.Automation.PSCredential]::new('lab\admin', (ConvertTo-SecureString 'geheim' -AsPlainText -Force)) }
+        }
+
+        It 'toont de toestand van de taak als het tabblad opent' {
+            $script:taskExists = $true
+            $script:gui.Controls.Tabs.SelectedItem = $script:gui.Controls.SettingsTab
+            $script:gui.Controls.TaskStatusText.Text | Should -Be 'taakstatus'
+            $script:gui.Controls.TaskTimeBox.Text | Should -Be '06:30'
+            $script:gui.Controls.TaskRegisterButton.Content | Should -Be 'Taak bijwerken'
+            $script:gui.Controls.TaskRemoveButton.IsEnabled | Should -BeTrue
+        }
+
+        It 'bewaart het account versleuteld en maakt de taak, na een bevestiging' {
+            $script:gui.Controls.TaskTimeBox.Text = '6:15'
+            $script:gui.Controls.TaskWarningCheck.IsChecked = $true
+            & $script:register
+            $script:messageText | Should -BeLike '*elke dag om 06:15 vernieuwt wat waarschuwing, kritiek, vervallen is*met het account lab\admin*'
+            (Import-Clixml -LiteralPath $script:accountFile).GetNetworkCredential().Password | Should -Be 'geheim'
+            Should -Invoke Register-CPScheduledTask -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $AccountFile -eq $script:accountFile -and $At.ToString('HH:mm') -eq '06:15' -and $RemoveOldCertificate -and $Force -and
+                ($Status -join ',') -eq 'Waarschuwing,Kritiek,Vervallen' -and -not $PesterBoundParameters.ContainsKey('ConfigurationPath')
+            }
+            $script:gui.Controls.StatusText.Text | Should -Be 'De geplande taak draait elke dag om 06:15.'
+        }
+
+        It 'doet niets als het antwoord nee is' {
+            $script:answer = 'No'
+            & $script:register
+            Should -Invoke Register-CPScheduledTask -ModuleName CertPilot -Times 0 -Exactly
+            Test-Path -LiteralPath $script:accountFile | Should -BeFalse
+        }
+
+        It 'vraagt een account als het venster het Windows-account gebruikt' {
+            InModuleScope CertPilot { $script:CPGui.Credential = [System.Management.Automation.PSCredential]::Empty }
+            & $script:register
+            $script:messageText | Should -BeLike 'De geplande taak heeft een account nodig*'
+            Should -Invoke Register-CPScheduledTask -ModuleName CertPilot -Times 0 -Exactly
+        }
+
+        It 'weigert een uur dat geen uur is' {
+            $script:gui.Controls.TaskTimeBox.Text = '25:00'
+            & $script:register
+            $script:gui.Controls.StatusText.Text | Should -Be '"25:00" is geen uur. Schrijf het als 07:00.'
+            Should -Invoke Show-CPGuiMessageBox -ModuleName CertPilot -Times 0 -Exactly
+        }
+
+        It 'toont een fout van Register-CPScheduledTask' {
+            Mock Register-CPScheduledTask -ModuleName CertPilot { throw 'Toegang geweigerd' }
+            & $script:register
+            $script:gui.Controls.StatusText.Text | Should -Be 'De taak werd niet gemaakt: Toegang geweigerd'
+        }
+
+        It 'verwijdert de taak na een bevestiging' {
+            $script:taskExists = $true
+            & $script:click $script:gui.Controls.TaskRemoveButton
+            Should -Invoke Unregister-CPScheduledTask -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $TaskName -eq 'CertPilot vernieuwing' }
+            $script:gui.Controls.StatusText.Text | Should -Be 'De geplande taak is verwijderd.'
+        }
     }
 }

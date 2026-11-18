@@ -94,6 +94,29 @@
         <Style x:Key="CellRight" TargetType="TextBlock" BasedOn="{StaticResource Cell}">
             <Setter Property="HorizontalAlignment" Value="Right"/>
         </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#D9E2EC"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="16,12"/>
+            <Setter Property="Margin" Value="0,0,0,12"/>
+        </Style>
+        <Style x:Key="CardTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#52606D"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+        <Style x:Key="Field" TargetType="TextBox">
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="BorderBrush" Value="#BCCCDC"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
         <DataTemplate x:Key="StatusCell">
             <Border x:Name="Pill" CornerRadius="10" Padding="9,2" Margin="6,0"
                     HorizontalAlignment="Left" VerticalAlignment="Center" Background="#EDF2F7">
@@ -115,6 +138,14 @@
                 <DataTrigger Binding="{Binding Status}" Value="OK">
                     <Setter TargetName="Pill" Property="Background" Value="#D3F9D8"/>
                     <Setter TargetName="PillText" Property="Foreground" Value="#1B5E20"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Fout">
+                    <Setter TargetName="Pill" Property="Background" Value="#F8D7DA"/>
+                    <Setter TargetName="PillText" Property="Foreground" Value="#842029"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Let op">
+                    <Setter TargetName="Pill" Property="Background" Value="#FFF3BF"/>
+                    <Setter TargetName="PillText" Property="Foreground" Value="#6B5300"/>
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -186,6 +217,8 @@
                         <TextBox x:Name="SearchBox" DockPanel.Dock="Left" Width="300" Padding="6,4" VerticalContentAlignment="Center"
                                  BorderBrush="#BCCCDC" ToolTip="Naam, server, site, uitgever of status; meerdere woorden moeten allemaal voorkomen"/>
                         <Button x:Name="DashboardButton" DockPanel.Dock="Right" Content="Dashboard openen"/>
+                        <Button x:Name="ReportButton" DockPanel.Dock="Right" Content="Rapport maken" Style="{StaticResource SecondaryButton}"
+                                ToolTip="Een rapport in CSV en HTML in de map voor rapporten, zoals keuze 2 van het menu"/>
                         <Button x:Name="ReloadButton" DockPanel.Dock="Right" Content="Opnieuw laden (F5)" Style="{StaticResource SecondaryButton}"/>
                     </DockPanel>
 
@@ -279,6 +312,171 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>
+            </TabItem>
+
+            <TabItem x:Name="SettingsTab" Header="Instellingen" Padding="14,5">
+                <DockPanel>
+                    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#D9E2EC" BorderThickness="1" CornerRadius="8" Padding="16,10">
+                        <DockPanel>
+                            <Button x:Name="SaveSettingsButton" DockPanel.Dock="Right" Content="Opslaan" VerticalAlignment="Center"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="SettingsErrorText" Foreground="#842029" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="ConfigPathText" Foreground="#52606D" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,12">
+                        <StackPanel>
+                            <Border x:Name="WelcomePanel" Background="#E7F5FF" BorderBrush="#74C0FC" BorderThickness="1" CornerRadius="8"
+                                    Padding="16,12" Margin="0,0,0,12" Visibility="Collapsed">
+                                <StackPanel>
+                                    <TextBlock Text="Welkom bij CertPilot" Style="{StaticResource CardTitle}"/>
+                                    <TextBlock TextWrapping="Wrap" Text="Er is nog geen configuratie. Voeg hieronder de servers toe waarvan CertPilot de certificaten bewaakt, test de verbinding, en klik op Opslaan. Geen andere server? Kies &quot;Deze pc toevoegen&quot;: dan bewaakt CertPilot de websites in IIS op deze pc."/>
+                                </StackPanel>
+                            </Border>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0">
+                                    <Border Style="{StaticResource Card}">
+                                        <StackPanel>
+                                            <TextBlock Text="Servers" Style="{StaticResource CardTitle}"/>
+                                            <TextBlock Style="{StaticResource Hint}"
+                                                       Text="Namen of IP-adressen van Windows-servers met IIS of Remote Desktop. CertPilot leest ze via PowerShell-remoting (WinRM)."/>
+                                            <DockPanel Margin="0,0,0,8">
+                                                <Button x:Name="AddServerButton" DockPanel.Dock="Right" Content="Toevoegen" Style="{StaticResource SecondaryButton}"/>
+                                                <TextBox x:Name="ServerBox" Style="{StaticResource Field}" ToolTip="Bijvoorbeeld web1.contoso.local of 192.168.56.20; Enter voegt toe"/>
+                                            </DockPanel>
+                                            <ListBox x:Name="ServerList" Height="110" BorderBrush="#BCCCDC" SelectionMode="Extended"/>
+                                            <DockPanel Margin="0,8,0,0" LastChildFill="False">
+                                                <Button x:Name="LocalhostButton" DockPanel.Dock="Left" Margin="0" Content="Deze pc toevoegen" Style="{StaticResource SecondaryButton}"
+                                                        ToolTip="localhost: de certificaten van deze pc, zonder tweede server"/>
+                                                <Button x:Name="RemoveServerButton" DockPanel.Dock="Left" Content="Verwijderen" Style="{StaticResource SecondaryButton}"/>
+                                                <Button x:Name="TestConnectionButton" DockPanel.Dock="Right" Content="Verbinding testen"/>
+                                            </DockPanel>
+                                            <DataGrid x:Name="ConnectionGrid" Style="{StaticResource Table}" Margin="0,10,0,0" MaxHeight="240"
+                                                      Visibility="Collapsed" RowHeight="NaN">
+                                                <DataGrid.Columns>
+                                                    <DataGridTextColumn Header="Server" Binding="{Binding ComputerName}" Width="120" ElementStyle="{StaticResource Cell}"/>
+                                                    <DataGridTemplateColumn Header="Resultaat" Width="90" CellTemplate="{StaticResource StatusCell}"/>
+                                                    <DataGridTextColumn Header="Uitleg" Binding="{Binding Message}" Width="*">
+                                                        <DataGridTextColumn.ElementStyle>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="TextWrapping" Value="Wrap"/>
+                                                                <Setter Property="Margin" Value="8,6"/>
+                                                            </Style>
+                                                        </DataGridTextColumn.ElementStyle>
+                                                    </DataGridTextColumn>
+                                                </DataGrid.Columns>
+                                            </DataGrid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource Card}">
+                                        <StackPanel>
+                                            <TextBlock Text="Account" Style="{StaticResource CardTitle}"/>
+                                            <TextBlock x:Name="AccountText" Style="{StaticResource Hint}"/>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="110"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="6"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Text="Gebruiker" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="AccountUserBox" Grid.Column="1" Style="{StaticResource Field}" ToolTip="Bijvoorbeeld CONTOSO\admin"/>
+                                                <TextBlock Grid.Row="2" Text="Wachtwoord" VerticalAlignment="Center"/>
+                                                <PasswordBox x:Name="AccountPasswordBox" Grid.Row="2" Grid.Column="1" Padding="6,4" BorderBrush="#BCCCDC"/>
+                                            </Grid>
+                                            <DockPanel LastChildFill="False">
+                                                <Button x:Name="AccountWindowsButton" DockPanel.Dock="Left" Margin="0" Content="Mijn Windows-account" Style="{StaticResource SecondaryButton}"/>
+                                                <Button x:Name="AccountUseButton" DockPanel.Dock="Right" Content="Dit account gebruiken" Style="{StaticResource SecondaryButton}"/>
+                                            </DockPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <Border Style="{StaticResource Card}">
+                                        <StackPanel>
+                                            <TextBlock Text="Wanneer vraagt een certificaat aandacht?" Style="{StaticResource CardTitle}"/>
+                                            <TextBlock Style="{StaticResource Hint}"
+                                                       Text="Minder dagen geldig dan deze grenzen: de status Kritiek of Waarschuwing. Voor certificaten van een jaar of 90 dagen passen 7 en 30; voor certificaten van 47 dagen 7 en 16."/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="150"/>
+                                                    <ColumnDefinition Width="70"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="6"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Text="Kritiek onder" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="CriticalDaysBox" Grid.Column="1" Style="{StaticResource Field}"/>
+                                                <TextBlock Grid.Column="2" Text=" dagen" VerticalAlignment="Center" Foreground="#52606D"/>
+                                                <TextBlock Grid.Row="2" Text="Waarschuwing onder" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="WarningDaysBox" Grid.Row="2" Grid.Column="1" Style="{StaticResource Field}"/>
+                                                <TextBlock Grid.Row="2" Grid.Column="2" Text=" dagen" VerticalAlignment="Center" Foreground="#52606D"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource Card}">
+                                        <StackPanel>
+                                            <TextBlock Text="Mappen" Style="{StaticResource CardTitle}"/>
+                                            <TextBlock Style="{StaticResource Hint}" Text="Waar het logbestand en de rapporten komen. Ze worden aangemaakt als ze ontbreken."/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="110"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="6"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Text="Log" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="LogPathBox" Grid.Column="1" Style="{StaticResource Field}"/>
+                                                <TextBlock Grid.Row="2" Text="Rapporten" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="ReportPathBox" Grid.Row="2" Grid.Column="1" Style="{StaticResource Field}"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource Card}">
+                                        <StackPanel>
+                                            <TextBlock Text="Elke dag automatisch vernieuwen" Style="{StaticResource CardTitle}"/>
+                                            <TextBlock Style="{StaticResource Hint}"
+                                                       Text="Een geplande taak van Windows maakt elke dag de inventaris, vernieuwt wat kritiek of vervallen is, en werkt het rapport en het dashboard bij. Ze gebruikt het account hiernaast, versleuteld bewaard voor jouw Windows-account."/>
+                                            <TextBlock x:Name="TaskStatusText" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                            <DockPanel LastChildFill="False" Margin="0,0,0,8">
+                                                <TextBlock Text="Elke dag om" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <TextBox x:Name="TaskTimeBox" DockPanel.Dock="Left" Width="60" Style="{StaticResource Field}" Text="07:00"/>
+                                                <CheckBox x:Name="TaskWarningCheck" DockPanel.Dock="Left" Margin="16,0,0,0" VerticalAlignment="Center"
+                                                          Content="ook Waarschuwing vernieuwen"/>
+                                            </DockPanel>
+                                            <DockPanel LastChildFill="False">
+                                                <Button x:Name="TaskRemoveButton" DockPanel.Dock="Left" Margin="0" Content="Taak verwijderen" Style="{StaticResource SecondaryButton}"/>
+                                                <Button x:Name="TaskRegisterButton" DockPanel.Dock="Right" Content="Taak aanmaken"/>
+                                            </DockPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
             </TabItem>
 
             <TabItem x:Name="LogTab" Header="Log van vandaag" Padding="14,5">

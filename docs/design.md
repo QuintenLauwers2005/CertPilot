@@ -488,6 +488,15 @@ Ook de snelheid vroeg een keuze. De eerste versie startte een runspace per eindp
 
 **Logboek:** Extra 9: een venster (Start-CPGui).
 
+**Later toegevoegd: het tabblad Instellingen.** [in eigen woorden herschrijven] Wie CertPilot voor het eerst gebruikt, moest een psd1-bestand leren bewerken, en wist bij "Access is denied" niet wat er ontbrak. Het tabblad Instellingen lost beide op:
+
+- **Opslaan zonder de rest van het bestand te verliezen.** `Save-CPConfiguration` zoekt met de parser van PowerShell de plaats van elke waarde, en vervangt alleen die tekst. Commentaar en de blokken die het venster niet kent (`Acme`, `Adcs`, `Discovery`, `Notification`) blijven staan. Het alternatief, de configuratie opnieuw opbouwen met een eigen schrijver, zou al het commentaar wissen. Het resultaat gaat eerst naar een tijdelijk bestand en door `Import-CPConfiguration`; pas dan vervangt het het echte bestand.
+- **Een eerste start zonder bestand.** Het venster opent dan op Instellingen, en Opslaan maakt een kort bestand met uitleg. Het venster vraagt ook geen account meer in de console: zonder `-Credential` gebruikt het het eigen Windows-account, en een ander account kies je in het venster.
+- **Verbinding testen** (`Test-CPServerConnection`) test in volgorde de naam, poort 5985, het aanmelden, de adminrechten en IIS, en stopt bij de eerste fout met een uitleg: `Enable-PSRemoting`, `TrustedHosts` met het juiste commando, een account met adminrechten, of het secure channel. Deze pc (`localhost`) krijgt een eigen uitleg, omdat het daar meestal om PowerShell als administrator gaat.
+- **De geplande taak** maakt het venster met `Register-CPScheduledTask`. Het account komt met `Export-Clixml` in `%LOCALAPPDATA%\CertPilot\account.xml`, versleuteld voor de gebruiker.
+
+**Test:** [aanvullen: wat je zag in het labo]
+
 ---
 
 ## Positionering

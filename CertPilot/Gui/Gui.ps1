@@ -15,6 +15,11 @@
 # Vernieuwen gebeurt zoals keuze 3 van het menu: eerst een bevestiging, dan aanvragen
 # (Invoke-CPCertificateRenewal) en installeren (Install-CPCertificate), en daarna een
 # nieuwe inventaris. Zolang een vernieuwing loopt, kan het venster niet sluiten.
+#
+# Het tabblad Instellingen schrijft de gewone sleutels van de configuratie (Servers, de
+# drempels en de mappen) met Save-CPConfiguration, test de verbinding met elke server
+# (Test-CPServerConnection), kiest het account, en beheert de geplande taak. Zonder
+# configuratiebestand opent het venster op dit tabblad (eerste start).
 
 # De statussen die keuze 3 van het menu vernieuwt.
 $script:CPGuiRenewable = @('Waarschuwing', 'Kritiek', 'Vervallen')
@@ -27,8 +32,16 @@ $script:CPGuiControlNames = @(
     'ResultPanel', 'ResultTitle', 'ResultText', 'ResultCloseButton',
     'SelectAttentionButton', 'ClearSelectionButton', 'RenewButton',
     'ScanTab', 'ScanSourceText', 'ScanButton', 'ScanSummaryText', 'ScanGrid',
-    'LogPathText', 'LogBox', 'LogReloadButton'
+    'LogPathText', 'LogBox', 'LogReloadButton', 'ReportButton',
+    'SettingsTab', 'WelcomePanel', 'SaveSettingsButton', 'SettingsErrorText', 'ConfigPathText',
+    'ServerBox', 'AddServerButton', 'ServerList', 'LocalhostButton', 'RemoveServerButton', 'TestConnectionButton', 'ConnectionGrid',
+    'AccountText', 'AccountUserBox', 'AccountPasswordBox', 'AccountWindowsButton', 'AccountUseButton',
+    'CriticalDaysBox', 'WarningDaysBox', 'LogPathBox', 'ReportPathBox',
+    'TaskStatusText', 'TaskTimeBox', 'TaskWarningCheck', 'TaskRemoveButton', 'TaskRegisterButton'
 )
+
+# De geplande taak die het venster beheert: de standaard van Register-CPScheduledTask.
+$script:CPGuiTaskName = 'CertPilot vernieuwing'
 
 function ConvertTo-CPGuiRow {
     <#
@@ -213,7 +226,14 @@ function Initialize-CPGui {
     .PARAMETER Credential
         Het account voor de servers.
     .PARAMETER ConfigurationPath
-        Het configuratiebestand, als het niet het standaardbestand is.
+        Het configuratiebestand, als het niet het standaardbestand is. Wordt
+        doorgegeven aan de taken.
+    .PARAMETER ConfigurationFile
+        Het bestand dat Opslaan schrijft. Standaard ConfigurationPath, anders Path
+        van de configuratie, anders het standaardbestand.
+    .PARAMETER FirstRun
+        Er is nog geen configuratiebestand: het venster opent op Instellingen, en er
+        start geen inventaris.
     #>
     [CmdletBinding()]
     [OutputType([void])]
@@ -228,8 +248,19 @@ function Initialize-CPGui {
         $Credential = [System.Management.Automation.PSCredential]::Empty,
 
         [AllowEmptyString()]
-        [string]$ConfigurationPath
+        [string]$ConfigurationPath,
+
+        [AllowEmptyString()]
+        [string]$ConfigurationFile,
+
+        [switch]$FirstRun
     )
+
+    if (-not $ConfigurationFile) {
+        $ConfigurationFile = if ($ConfigurationPath) { $ConfigurationPath }
+        elseif ($Configuration.PSObject.Properties['Path'] -and $Configuration.Path) { $Configuration.Path }
+        else { Get-CPGuiDefaultConfigurationPath }
+    }
 
     $controls = @{}
     foreach ($name in $script:CPGuiControlNames) {
@@ -261,14 +292,42 @@ function Initialize-CPGui {
         Configuration     = $Configuration
         Credential        = $Credential
         ConfigurationPath = $ConfigurationPath
+        ConfigurationFile = $ConfigurationFile
+        FirstRun          = [bool]$FirstRun
+        ServerItems       = [System.Collections.ObjectModel.ObservableCollection[string]]::new()
+        ConnectionRows    = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+        TaskExists        = $false
         Job               = $null
         Busy              = $false
     }
 
-    $controls.SubtitleText.Text = 'Servers: {0}' -f (@($Configuration.Servers) -join ', ')
     $controls.ScanGrid.ItemsSource = $script:CPGui.ScanRows
-    $controls.ScanSourceText.Text = Get-CPGuiDiscoveryText -Discovery $Configuration.Discovery
+    $controls.ServerList.ItemsSource = $script:CPGui.ServerItems
+    $controls.ConnectionGrid.ItemsSource = $script:CPGui.ConnectionRows
+    Show-CPGuiConfiguration
+    Show-CPGuiSettingForm
     $controls.ScanButton.Add_Click({ Invoke-CPGuiScan })
+    $controls.ReportButton.Add_Click({ Invoke-CPGuiReport })
+    $controls.AddServerButton.Add_Click({ Add-CPGuiServer -Name $script:CPGui.Controls.ServerBox.Text })
+    $controls.ServerBox.Add_KeyDown({
+            # $args[1] is de KeyEventArgs: Enter voegt de server toe.
+            if ($args[1].Key -eq 'Return') {
+                Add-CPGuiServer -Name $script:CPGui.Controls.ServerBox.Text
+            }
+        })
+    $controls.LocalhostButton.Add_Click({ Add-CPGuiServer -Name 'localhost' })
+    $controls.RemoveServerButton.Add_Click({
+            foreach ($server in @($script:CPGui.Controls.ServerList.SelectedItems)) {
+                $null = $script:CPGui.ServerItems.Remove($server)
+            }
+            Show-CPGuiStatus -Busy $false
+        })
+    $controls.TestConnectionButton.Add_Click({ Invoke-CPGuiConnectionTest })
+    $controls.SaveSettingsButton.Add_Click({ Invoke-CPGuiSave })
+    $controls.AccountUseButton.Add_Click({ Use-CPGuiAccount })
+    $controls.AccountWindowsButton.Add_Click({ Use-CPGuiAccount -Windows })
+    $controls.TaskRegisterButton.Add_Click({ Invoke-CPGuiTaskRegistration })
+    $controls.TaskRemoveButton.Add_Click({ Invoke-CPGuiTaskRegistration -Remove })
     $controls.ReloadButton.Add_Click({ Invoke-CPGuiInventory })
     $controls.DashboardButton.Add_Click({ Invoke-CPGuiDashboard })
     $controls.SearchBox.Add_TextChanged({ $script:CPGui.View.Refresh() })
@@ -290,9 +349,14 @@ function Initialize-CPGui {
     # SelectionChanged komt ook van de tabel binnen het tabblad; alleen de tabbladen zelf tellen.
     $controls.Tabs.Add_SelectionChanged({
             # $args[0] is de TabControl, $args[1] de SelectionChangedEventArgs.
-            if ($args[1].OriginalSource -eq $script:CPGui.Controls.Tabs -and
-                $script:CPGui.Controls.Tabs.SelectedItem -eq $script:CPGui.Controls.LogTab) {
-                Show-CPGuiLog
+            if ($args[1].OriginalSource -eq $script:CPGui.Controls.Tabs) {
+                $selected = $script:CPGui.Controls.Tabs.SelectedItem
+                if ($selected -eq $script:CPGui.Controls.LogTab) {
+                    Show-CPGuiLog
+                }
+                elseif ($selected -eq $script:CPGui.Controls.SettingsTab) {
+                    Show-CPGuiTaskStatus
+                }
             }
         })
     $Window.Add_KeyDown({
@@ -301,7 +365,16 @@ function Initialize-CPGui {
                 Invoke-CPGuiInventory
             }
         })
-    $Window.Add_ContentRendered({ Invoke-CPGuiInventory })
+    $Window.Add_ContentRendered({
+            # Bij een eerste start is er nog niets te inventariseren.
+            if ($script:CPGui.FirstRun) {
+                $script:CPGui.Controls.Tabs.SelectedItem = $script:CPGui.Controls.SettingsTab
+                Show-CPGuiStatus -Busy $false -Message 'Welkom. Voeg een server toe bij Instellingen, en klik op Opslaan.'
+            }
+            else {
+                Invoke-CPGuiInventory
+            }
+        })
     $Window.Add_Closing({
             # $args[1] is de CancelEventArgs.
             if (-not (Test-CPGuiCanClose)) {
@@ -336,10 +409,16 @@ function Show-CPGuiStatus {
     $script:CPGui.Busy = $Busy
     $hasItems = @($script:CPGui.Items).Count -gt 0
     $selected = @($script:CPGui.Rows | Where-Object { $_.Selected }).Count
+    $hasServers = @($script:CPGui.Configuration.Servers | Where-Object { $_ }).Count -gt 0
     $controls.Progress.Visibility = if ($Busy) { 'Visible' } else { 'Collapsed' }
-    $controls.ReloadButton.IsEnabled = -not $Busy
-    # Het dashboard en de selectie hebben een inventaris nodig.
+    $controls.ReloadButton.IsEnabled = (-not $Busy) -and $hasServers
+    # Het dashboard, het rapport en de selectie hebben een inventaris nodig.
     $controls.DashboardButton.IsEnabled = (-not $Busy) -and $hasItems
+    $controls.ReportButton.IsEnabled = (-not $Busy) -and $hasItems
+    $controls.TestConnectionButton.IsEnabled = (-not $Busy) -and @($script:CPGui.ServerItems).Count -gt 0
+    $controls.SaveSettingsButton.IsEnabled = -not $Busy
+    $controls.TaskRegisterButton.IsEnabled = -not $Busy
+    $controls.TaskRemoveButton.IsEnabled = (-not $Busy) -and $script:CPGui.TaskExists
     $controls.SelectAttentionButton.IsEnabled = (-not $Busy) -and $hasItems
     $controls.ClearSelectionButton.IsEnabled = (-not $Busy) -and $selected -gt 0
     $controls.RenewButton.IsEnabled = (-not $Busy) -and $selected -gt 0
@@ -385,6 +464,9 @@ function Show-CPGuiInventory {
     }
 
     $warnings = @($Message | Where-Object { $_ } | Select-Object -Unique)
+    if (@($warnings | Where-Object { $_ -like 'Server * mislukt:*' }).Count -gt 0) {
+        $warnings += 'Tip: bij Instellingen test "Verbinding testen" elke server, en zegt wat er ontbreekt.'
+    }
     $controls.WarningText.Text = $warnings -join [Environment]::NewLine
     $controls.WarningPanel.Visibility = if ($warnings.Count -gt 0) { 'Visible' } else { 'Collapsed' }
 
@@ -551,6 +633,10 @@ function Invoke-CPGuiInventory {
     param()
 
     if ($script:CPGui.Busy) {
+        return
+    }
+    if (@($script:CPGui.Configuration.Servers | Where-Object { $_ }).Count -eq 0) {
+        Show-CPGuiStatus -Busy $false -Message 'Er zijn nog geen servers. Voeg ze toe bij Instellingen, en klik op Opslaan.'
         return
     }
     Show-CPGuiStatus -Busy $true -Message ('Inventaris van {0} ...' -f (@($script:CPGui.Configuration.Servers) -join ', '))
@@ -1055,4 +1141,566 @@ function Invoke-CPGuiScan {
         param($result, $messages)
         Show-CPGuiScan -InputObject $result -Message $messages
     }
+}
+
+function Get-CPGuiDefaultConfigurationPath {
+    <#
+    .SYNOPSIS
+        Geeft het standaard configuratiebestand: Config\CertPilot.psd1 in de module, zoals Import-CPConfiguration.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'Config\CertPilot.psd1'
+}
+
+function Get-CPGuiDefaultConfiguration {
+    <#
+    .SYNOPSIS
+        Geeft een configuratie zonder servers, voor een eerste start zonder configuratiebestand.
+    .DESCRIPTION
+        Dezelfde waarden als het bestand dat Save-CPConfiguration maakt: drempels 7 en
+        16, en de mappen logs en reports naast de map van het bestand.
+    .PARAMETER Path
+        Het configuratiebestand dat bij Opslaan gemaakt zal worden.
+    #>
+    [CmdletBinding()]
+    [OutputType('CertPilot.Configuration')]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Path
+    )
+
+    $fullPath = [System.IO.Path]::GetFullPath($Path)
+    $directory = Split-Path -Path $fullPath -Parent
+    [PSCustomObject]@{
+        PSTypeName   = 'CertPilot.Configuration'
+        Path         = $fullPath
+        Servers      = [string[]]@()
+        CriticalDays = 7
+        WarningDays  = 16
+        LogPath      = [System.IO.Path]::GetFullPath((Join-Path -Path $directory -ChildPath '..\logs'))
+        ReportPath   = [System.IO.Path]::GetFullPath((Join-Path -Path $directory -ChildPath '..\reports'))
+        Provider     = $null
+        Acme         = $null
+        Adcs         = $null
+        Notification = $null
+        Discovery    = $null
+    }
+}
+
+function Show-CPGuiConfiguration {
+    <#
+    .SYNOPSIS
+        Toont wat van de configuratie afhangt buiten Instellingen: de servers in de titel, en de bron van de netwerkscan.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    $configuration = $script:CPGui.Configuration
+    $controls = $script:CPGui.Controls
+    $servers = @($configuration.Servers | Where-Object { $_ })
+    $controls.SubtitleText.Text = if ($servers.Count -gt 0) { 'Servers: {0}' -f ($servers -join ', ') } else { 'Nog geen servers ingesteld' }
+    $controls.ScanSourceText.Text = Get-CPGuiDiscoveryText -Discovery $configuration.Discovery
+}
+
+function Show-CPGuiSettingForm {
+    <#
+    .SYNOPSIS
+        Vult het tabblad Instellingen met de configuratie en het account.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    $configuration = $script:CPGui.Configuration
+    $controls = $script:CPGui.Controls
+    $script:CPGui.ServerItems.Clear()
+    foreach ($server in @($configuration.Servers | Where-Object { $_ })) {
+        $script:CPGui.ServerItems.Add([string]$server)
+    }
+    $property = {
+        param($Name, $Default)
+        if ($configuration.PSObject.Properties[$Name] -and $null -ne $configuration.$Name) { [string]$configuration.$Name } else { $Default }
+    }
+    $controls.CriticalDaysBox.Text = & $property 'CriticalDays' '7'
+    $controls.WarningDaysBox.Text = & $property 'WarningDays' '16'
+    $controls.LogPathBox.Text = & $property 'LogPath' ''
+    $controls.ReportPathBox.Text = & $property 'ReportPath' ''
+    $controls.ConfigPathText.Text = if ($script:CPGui.FirstRun) {
+        'Opslaan maakt het configuratiebestand {0}.' -f $script:CPGui.ConfigurationFile
+    }
+    else {
+        'Configuratiebestand: {0}. Andere instellingen (CA, netwerkscan, Teams) staan in dat bestand, met uitleg in CertPilot.example.psd1.' -f $script:CPGui.ConfigurationFile
+    }
+    $controls.WelcomePanel.Visibility = if ($script:CPGui.FirstRun) { 'Visible' } else { 'Collapsed' }
+    $controls.SettingsErrorText.Visibility = 'Collapsed'
+    Show-CPGuiAccount
+}
+
+function Show-CPGuiAccount {
+    <#
+    .SYNOPSIS
+        Toont welk account het venster gebruikt.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    $credential = $script:CPGui.Credential
+    $script:CPGui.Controls.AccountText.Text = if ($credential -and $credential -ne [System.Management.Automation.PSCredential]::Empty) {
+        'Het venster gebruikt het account {0}. Het moet administrator zijn op de servers.' -f $credential.UserName
+    }
+    else {
+        ('Het venster gebruikt je eigen Windows-account ({0}\{1}). Dat volstaat voor deze pc, als PowerShell als administrator draait, en voor servers waarop jouw account administrator is. Anders: vul een account in.' -f
+            [Environment]::UserDomainName, [Environment]::UserName)
+    }
+}
+
+function Use-CPGuiAccount {
+    <#
+    .SYNOPSIS
+        Kiest het account van het venster: het ingevulde account, of het eigen Windows-account.
+    .DESCRIPTION
+        Het wachtwoord komt rechtstreeks als SecureString uit het wachtwoordveld, en
+        het veld wordt daarna leeggemaakt. Het account blijft alleen in het geheugen,
+        tot een geplande taak het bewaart.
+    .PARAMETER Windows
+        Het eigen Windows-account gebruiken, zonder apart account.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [switch]$Windows
+    )
+
+    $controls = $script:CPGui.Controls
+    if ($Windows) {
+        $script:CPGui.Credential = [System.Management.Automation.PSCredential]::Empty
+        $controls.AccountUserBox.Text = ''
+        $controls.AccountPasswordBox.Clear()
+        Show-CPGuiAccount
+        Show-CPGuiStatus -Busy $false -Message 'Het venster gebruikt nu je eigen Windows-account.'
+        return
+    }
+
+    $user = $controls.AccountUserBox.Text.Trim()
+    $password = $controls.AccountPasswordBox.SecurePassword
+    if (-not $user -or $password.Length -eq 0) {
+        Show-CPGuiStatus -Busy $false -Message 'Vul een gebruiker en een wachtwoord in, bijvoorbeeld CONTOSO\admin.'
+        return
+    }
+    $script:CPGui.Credential = [System.Management.Automation.PSCredential]::new($user, $password.Copy())
+    $controls.AccountPasswordBox.Clear()
+    Show-CPGuiAccount
+    Show-CPGuiStatus -Busy $false -Message ('Het venster gebruikt nu het account {0}. Test de verbinding, of laad de inventaris opnieuw.' -f $user)
+}
+
+function Add-CPGuiServer {
+    <#
+    .SYNOPSIS
+        Voegt een server toe aan de lijst op het tabblad Instellingen (nog niet opgeslagen).
+    .PARAMETER Name
+        De naam of het IP-adres.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string]$Name
+    )
+
+    $controls = $script:CPGui.Controls
+    $server = ([string]$Name).Trim()
+    if (-not $server) {
+        Show-CPGuiStatus -Busy $false -Message 'Typ eerst de naam of het IP-adres van een server.'
+        return
+    }
+    if ($server -match '\s|[\\/]') {
+        Show-CPGuiStatus -Busy $false -Message ('"{0}" is geen geldige servernaam: gebruik een naam of een IP-adres, zonder spaties.' -f $server)
+        return
+    }
+    if (@($script:CPGui.ServerItems | Where-Object { $_ -eq $server }).Count -gt 0) {
+        Show-CPGuiStatus -Busy $false -Message ('{0} staat al in de lijst.' -f $server)
+        return
+    }
+    $script:CPGui.ServerItems.Add($server)
+    $controls.ServerBox.Text = ''
+    Show-CPGuiStatus -Busy $false -Message ('{0} toegevoegd. Test de verbinding, en klik op Opslaan.' -f $server)
+}
+
+function Get-CPGuiSettingsValue {
+    <#
+    .SYNOPSIS
+        Leest het tabblad Instellingen, en geeft de waarden voor Save-CPConfiguration of de problemen.
+    .DESCRIPTION
+        Een map wordt alleen meegegeven als ze veranderd is: zo blijft een relatief
+        pad in het bestand (zoals ..\logs) staan.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+
+    $controls = $script:CPGui.Controls
+    $configuration = $script:CPGui.Configuration
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $value = @{}
+
+    $servers = @($script:CPGui.ServerItems | Where-Object { $_ })
+    if ($servers.Count -eq 0) {
+        $problems.Add('Voeg minstens een server toe. Geen andere server? Kies "Deze pc toevoegen".')
+    }
+    $value.Servers = [string[]]$servers
+
+    $days = @{}
+    foreach ($field in @(
+            @{ Key = 'CriticalDays'; Box = 'CriticalDaysBox'; Label = 'Kritiek' }
+            @{ Key = 'WarningDays'; Box = 'WarningDaysBox'; Label = 'Waarschuwing' }
+        )) {
+        $number = 0
+        if (-not [int]::TryParse($controls[$field.Box].Text.Trim(), [ref]$number) -or $number -lt 1 -or $number -gt 3650) {
+            $problems.Add(('{0}: geef een aantal dagen tussen 1 en 3650.' -f $field.Label))
+        }
+        else {
+            $days[$field.Key] = $number
+            $value[$field.Key] = $number
+        }
+    }
+    if ($days.Count -eq 2 -and $days.CriticalDays -ge $days.WarningDays) {
+        $problems.Add('Kritiek moet minder dagen zijn dan Waarschuwing.')
+    }
+
+    foreach ($field in @(
+            @{ Key = 'LogPath'; Box = 'LogPathBox'; Label = 'Log' }
+            @{ Key = 'ReportPath'; Box = 'ReportPathBox'; Label = 'Rapporten' }
+        )) {
+        $text = $controls[$field.Box].Text.Trim()
+        if (-not $text) {
+            $problems.Add(('{0}: geef een map.' -f $field.Label))
+        }
+        elseif ($text -ne [string]$configuration.($field.Key)) {
+            $value[$field.Key] = $text
+        }
+    }
+
+    [PSCustomObject]@{ Value = $value; Problems = $problems.ToArray() }
+}
+
+function Invoke-CPGuiSave {
+    <#
+    .SYNOPSIS
+        Slaat het tabblad Instellingen op in het configuratiebestand, en laadt daarna de inventaris opnieuw.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    if ($script:CPGui.Busy) {
+        return
+    }
+    $controls = $script:CPGui.Controls
+    $settings = Get-CPGuiSettingsValue
+    if ($settings.Problems.Count -gt 0) {
+        $controls.SettingsErrorText.Text = $settings.Problems -join [Environment]::NewLine
+        $controls.SettingsErrorText.Visibility = 'Visible'
+        Show-CPGuiStatus -Busy $false -Message 'Niet opgeslagen: kijk de rode meldingen na.'
+        return
+    }
+
+    try {
+        $configuration = Save-CPConfiguration -Path $script:CPGui.ConfigurationFile -Value $settings.Value -Confirm:$false
+    }
+    catch {
+        $controls.SettingsErrorText.Text = $_.Exception.Message
+        $controls.SettingsErrorText.Visibility = 'Visible'
+        Show-CPGuiStatus -Busy $false -Message 'Niet opgeslagen: kijk de rode melding na.'
+        return
+    }
+
+    $script:CPGui.Configuration = $configuration
+    $script:CPGui.FirstRun = $false
+    # Write-CPLog onthoudt de map van het log; die kan veranderd zijn.
+    $script:CPLogDirectory = $null
+    Show-CPGuiConfiguration
+    Show-CPGuiSettingForm
+    Show-CPGuiStatus -Busy $false -Message 'Instellingen opgeslagen.'
+    Invoke-CPGuiInventory
+}
+
+function Invoke-CPGuiConnectionTest {
+    <#
+    .SYNOPSIS
+        Test op de achtergrond de verbinding met de servers in de lijst (ook als ze nog niet opgeslagen zijn).
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    $servers = @($script:CPGui.ServerItems | Where-Object { $_ })
+    if ($script:CPGui.Busy -or $servers.Count -eq 0) {
+        return
+    }
+    Show-CPGuiStatus -Busy $true -Message ('Verbinding testen met {0} ...' -f ($servers -join ', '))
+    Invoke-CPGuiJob -ScriptBlock {
+        param([string[]]$ComputerName, [System.Management.Automation.PSCredential]$Credential)
+        # Test-CPServerConnection is privaat: het draait in de module zelf.
+        & (Get-Module -Name CertPilot) {
+            param([string[]]$ComputerName, [System.Management.Automation.PSCredential]$Credential)
+            Test-CPServerConnection -ComputerName $ComputerName -Credential $Credential
+        } $ComputerName $Credential
+    } -Parameters @{
+        ComputerName = [string[]]$servers
+        Credential   = $script:CPGui.Credential
+    } -OnComplete {
+        param($result, $messages)
+        Show-CPGuiConnectionResult -InputObject $result -Message $messages
+    }
+}
+
+function Show-CPGuiConnectionResult {
+    <#
+    .SYNOPSIS
+        Toont het resultaat van de verbindingstest in de tabel onder de servers.
+    .PARAMETER InputObject
+        De resultaten van Test-CPServerConnection.
+    .PARAMETER Message
+        Fouten van de taak zelf.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$InputObject = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [string[]]$Message = @()
+    )
+
+    $results = @($InputObject | Where-Object { $null -ne $_ })
+    $script:CPGui.ConnectionRows.Clear()
+    foreach ($result in $results) {
+        $script:CPGui.ConnectionRows.Add($result)
+    }
+    $script:CPGui.Controls.ConnectionGrid.Visibility = if ($results.Count -gt 0) { 'Visible' } else { 'Collapsed' }
+
+    $ok = @($results | Where-Object { $_.Status -eq 'OK' }).Count
+    $status = if ($results.Count -eq 0) {
+        'De verbindingstest gaf geen resultaat: {0}' -f (@($Message | Where-Object { $_ }) -join ' ')
+    }
+    elseif ($ok -eq $results.Count) {
+        'Verbinding in orde met alle {0} server(s).' -f $results.Count
+    }
+    else {
+        'Verbinding in orde met {0} van {1} server(s). De uitleg staat in de tabel.' -f $ok, $results.Count
+    }
+    Show-CPGuiStatus -Busy $false -Message $status
+}
+
+function Invoke-CPGuiReport {
+    <#
+    .SYNOPSIS
+        Maakt een rapport in CSV en HTML van de getoonde inventaris, zoals keuze 2 van het menu, en opent het HTML-rapport.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    if ($script:CPGui.Busy -or @($script:CPGui.Items).Count -eq 0) {
+        return
+    }
+    $configurationParameters = @{}
+    if ($script:CPGui.ConfigurationPath) {
+        $configurationParameters.ConfigurationPath = $script:CPGui.ConfigurationPath
+    }
+    try {
+        $files = @($script:CPGui.Items | Export-CPReport @configurationParameters -ErrorAction Stop)
+    }
+    catch {
+        Show-CPGuiStatus -Busy $false -Message ('Het rapport werd niet geschreven: {0}' -f $_.Exception.Message)
+        return
+    }
+    $html = $files | Where-Object { $_.Extension -eq '.html' } | Select-Object -First 1
+    if ($html) {
+        Show-CPGuiStatus -Busy $false -Message ('Rapport geschreven: {0} (en .csv)' -f $html.FullName)
+        Invoke-Item -LiteralPath $html.FullName
+    }
+    else {
+        Show-CPGuiStatus -Busy $false -Message 'Het rapport werd niet geschreven.'
+    }
+}
+
+function Get-CPGuiTaskStatus {
+    <#
+    .SYNOPSIS
+        Beschrijft de geplande taak van CertPilot in gewone taal: bestaat ze, wanneer draait ze, hoe liep de laatste keer.
+    .PARAMETER TaskName
+        De naam van de taak in de map \CertPilot\.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [ValidateNotNullOrEmpty()]
+        [string]$TaskName = $script:CPGuiTaskName
+    )
+
+    $task = Get-ScheduledTask -TaskPath '\CertPilot\' -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $task) {
+        return [PSCustomObject]@{ Exists = $false; At = $null; Text = 'Er is nog geen geplande taak.' }
+    }
+
+    $at = $null
+    $trigger = @($task.Triggers) | Select-Object -First 1
+    if ($trigger -and $trigger.StartBoundary) {
+        $at = ([datetime]$trigger.StartBoundary).ToString('HH:mm')
+    }
+    $info = Get-ScheduledTaskInfo -TaskPath '\CertPilot\' -TaskName $TaskName -ErrorAction SilentlyContinue
+    $last = 'nog niet uitgevoerd'
+    if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 2000) {
+        $outcome = switch ([int64]$info.LastTaskResult) {
+            0 { 'geslaagd' }
+            1 { 'niet alles gelukt (zie het log)' }
+            2 { 'gestopt door een fout (zie het log)' }
+            267009 { 'loopt nu' }
+            267011 { 'nog niet uitgevoerd' }
+            default { 'code {0}' -f $info.LastTaskResult }
+        }
+        $last = '{0}, {1}' -f $info.LastRunTime.ToString('dd/MM HH:mm'), $outcome
+    }
+    $text = 'De taak bestaat: elke dag om {0}. Laatste uitvoering: {1}.' -f $(if ($at) { $at } else { '?' }), $last
+    if ($task.State -eq 'Disabled') {
+        $text += ' De taak staat uit.'
+    }
+    [PSCustomObject]@{ Exists = $true; At = $at; Text = $text }
+}
+
+function Show-CPGuiTaskStatus {
+    <#
+    .SYNOPSIS
+        Toont de toestand van de geplande taak op het tabblad Instellingen.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    $controls = $script:CPGui.Controls
+    try {
+        $status = Get-CPGuiTaskStatus
+    }
+    catch {
+        $status = [PSCustomObject]@{ Exists = $false; At = $null; Text = ('De geplande taken konden niet gelezen worden: {0}' -f $_.Exception.Message) }
+    }
+    $script:CPGui.TaskExists = [bool]$status.Exists
+    $controls.TaskStatusText.Text = $status.Text
+    $controls.TaskRegisterButton.Content = if ($status.Exists) { 'Taak bijwerken' } else { 'Taak aanmaken' }
+    if ($status.At) {
+        $controls.TaskTimeBox.Text = $status.At
+    }
+    Show-CPGuiStatus -Busy $script:CPGui.Busy
+}
+
+function Invoke-CPGuiTaskRegistration {
+    <#
+    .SYNOPSIS
+        Maakt, werkt bij of verwijdert de geplande taak, na een bevestiging.
+    .DESCRIPTION
+        De taak (Invoke-CPAutoRenewal) heeft een account in een bestand nodig. Het
+        venster bewaart het gekozen account met Export-Clixml in
+        %LOCALAPPDATA%\CertPilot\account.xml: Windows versleutelt het zo, dat alleen
+        deze gebruiker het op deze pc kan lezen.
+    .PARAMETER Remove
+        De taak verwijderen in plaats van ze te maken.
+    .PARAMETER AccountFile
+        Waar het account bewaard wordt. Standaard %LOCALAPPDATA%\CertPilot\account.xml.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [switch]$Remove,
+
+        [ValidateNotNullOrEmpty()]
+        [string]$AccountFile = (Join-Path -Path ([Environment]::GetFolderPath('LocalApplicationData')) -ChildPath 'CertPilot\account.xml')
+    )
+
+    if ($script:CPGui.Busy) {
+        return
+    }
+    $controls = $script:CPGui.Controls
+
+    if ($Remove) {
+        $answer = Show-CPGuiMessageBox -Text 'De geplande taak verwijderen? Certificaten worden dan niet meer elke dag vanzelf vernieuwd.' -Buttons YesNo -Icon Question
+        if ($answer -ne 'Yes') {
+            return
+        }
+        try {
+            Unregister-CPScheduledTask -TaskName $script:CPGuiTaskName -Confirm:$false -ErrorAction Stop
+            Show-CPGuiStatus -Busy $false -Message 'De geplande taak is verwijderd.'
+        }
+        catch {
+            Show-CPGuiStatus -Busy $false -Message ('De taak werd niet verwijderd: {0}' -f $_.Exception.Message)
+        }
+        Show-CPGuiTaskStatus
+        return
+    }
+
+    $credential = $script:CPGui.Credential
+    if (-not $credential -or $credential -eq [System.Management.Automation.PSCredential]::Empty) {
+        $null = Show-CPGuiMessageBox -Icon Information -Text ('De geplande taak heeft een account nodig dat bewaard kan worden. Vul bij Account een gebruiker en wachtwoord in, ' +
+            'klik op "Dit account gebruiken", en probeer opnieuw.')
+        return
+    }
+    $time = $controls.TaskTimeBox.Text.Trim()
+    $at = [datetime]::MinValue
+    if ($time -notmatch '^\d{1,2}:\d{2}$' -or -not [datetime]::TryParseExact($time, 'H:mm', [cultureinfo]::InvariantCulture, 'None', [ref]$at)) {
+        Show-CPGuiStatus -Busy $false -Message ('"{0}" is geen uur. Schrijf het als 07:00.' -f $time)
+        return
+    }
+    $status = @('Kritiek', 'Vervallen')
+    if ($controls.TaskWarningCheck.IsChecked) {
+        $status = @('Waarschuwing') + $status
+    }
+
+    $question = ('Een geplande taak die elke dag om {0} vernieuwt wat {1} is, als {2}\{3}, met het account {4}?' -f
+        $at.ToString('HH:mm'), (($status | ForEach-Object { $_.ToLowerInvariant() }) -join ', '), [Environment]::UserDomainName, [Environment]::UserName, $credential.UserName) +
+    [Environment]::NewLine + [Environment]::NewLine +
+    ('Het account wordt versleuteld bewaard in {0}; alleen jij kunt het op deze pc lezen. Na een vernieuwing worden de oude certificaten verwijderd.' -f $AccountFile)
+    if ($script:CPGui.TaskExists) {
+        $question += [Environment]::NewLine + 'De bestaande taak wordt bijgewerkt.'
+    }
+    $answer = Show-CPGuiMessageBox -Text $question -Buttons YesNo -Icon Question
+    if ($answer -ne 'Yes') {
+        return
+    }
+
+    try {
+        $directory = Split-Path -Path $AccountFile -Parent
+        if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+            $null = New-Item -Path $directory -ItemType Directory -Force
+        }
+        $credential | Export-Clixml -LiteralPath $AccountFile -Force
+        $registerParameters = @{
+            AccountFile          = $AccountFile
+            At                   = $at
+            TaskName             = $script:CPGuiTaskName
+            Status               = $status
+            RemoveOldCertificate = $true
+            Force                = $true
+            Confirm              = $false
+            ErrorAction          = 'Stop'
+        }
+        if ($script:CPGui.ConfigurationPath) {
+            $registerParameters.ConfigurationPath = $script:CPGui.ConfigurationPath
+        }
+        $null = Register-CPScheduledTask @registerParameters
+        Show-CPGuiStatus -Busy $false -Message ('De geplande taak draait elke dag om {0}.' -f $at.ToString('HH:mm'))
+    }
+    catch {
+        Show-CPGuiStatus -Busy $false -Message ('De taak werd niet gemaakt: {0}' -f $_.Exception.Message)
+    }
+    Show-CPGuiTaskStatus
 }

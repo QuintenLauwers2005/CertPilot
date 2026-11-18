@@ -84,7 +84,9 @@ Get-Command -Module CertPilot
 
 ## Configuratie
 
-Kopieer het voorbeeld en pas het aan:
+**Met het venster** is er geen bestand met de hand nodig: `Start-CPGui` opent de eerste keer op het tabblad **Instellingen**, en **Opslaan** maakt `CertPilot.psd1` met de servers, de drempels en de mappen. Daar test je ook de verbinding met elke server. De blokken voor een CA, de netwerkscan en Teams voeg je daarna met de hand toe, met de uitleg uit het voorbeeld.
+
+**Zonder venster:** kopieer het voorbeeld en pas het aan:
 
 ```powershell
 Copy-Item .\CertPilot\Config\CertPilot.example.psd1 .\CertPilot\Config\CertPilot.psd1
@@ -130,10 +132,16 @@ Import-Module .\CertPilot\CertPilot.psd1
 Start-CPGui
 ```
 
-Een venster (WPF) met drie tabbladen:
+Een venster (WPF) met vier tabbladen:
 
-- **Inventaris:** tegels per status en een tabel met elk certificaat. Klik op een kolom om te sorteren, en zoek op naam, server, site, uitgever of status. Vink certificaten aan, of klik op "Selecteer wat aandacht vraagt", en klik op "Geselecteerde vernieuwen". Na een bevestiging worden ze aangevraagd en geïnstalleerd; een paneel boven de tabel toont het resultaat, met de reden van wat mislukte. "Dashboard openen" werkt het dashboard bij en opent het.
+- **Inventaris:** tegels per status en een tabel met elk certificaat. Klik op een kolom om te sorteren, en zoek op naam, server, site, uitgever of status. Vink certificaten aan, of klik op "Selecteer wat aandacht vraagt", en klik op "Geselecteerde vernieuwen". Na een bevestiging worden ze aangevraagd en geïnstalleerd; een paneel boven de tabel toont het resultaat, met de reden van wat mislukte. "Rapport maken" schrijft het rapport in CSV en HTML; "Dashboard openen" werkt het dashboard bij en opent het.
 - **Netwerkscan:** scant met het blok `Discovery` uit de configuratie, en markeert servers die niet in `Servers` staan en self-signed certificaten. Het dashboard gebruikt daarna deze scan.
+- **Instellingen:**
+  - servers toevoegen en verwijderen; "Deze pc toevoegen" voegt `localhost` toe;
+  - **Verbinding testen:** per server de naam, WinRM (poort 5985), het aanmelden, de adminrechten en IIS, met in gewone taal wat er ontbreekt en wat je eraan doet;
+  - de drempels en de mappen, en **Opslaan**. Alleen die waarden veranderen in het bestand; commentaar en de andere blokken blijven staan. Het venster controleert het resultaat voor het het bestand vervangt;
+  - het **account** voor de servers. Zonder `-Credential` gebruikt het venster je eigen Windows-account;
+  - de **geplande taak** aanmaken, bijwerken of verwijderen, met de toestand van de laatste uitvoering. Het account wordt daarvoor met `Export-Clixml` bewaard in `%LOCALAPPDATA%\CertPilot\account.xml`.
 - **Log van vandaag:** de laatste regels van het logbestand.
 
 De servers worden op de achtergrond bevraagd, zodat het venster blijft reageren. Zolang er een vernieuwing loopt, kan het venster niet sluiten. Het venster werkt alleen op Windows met een bureaublad; het menu en de geplande taak werken ook zonder.
@@ -226,7 +234,7 @@ De taak draait als de huidige gebruiker, alleen als die aangemeld is, zodat Wind
 | `Invoke-CPAutoRenewal` | De volledige keten zonder vragen, met het account uit een bestand: inventaris, vernieuwen, installeren, rapport, dashboard en melding |
 | `Register-CPScheduledTask` | Maakt een geplande taak die elke dag `Invoke-CPAutoRenewal` uitvoert |
 | `Unregister-CPScheduledTask` | Verwijdert die taak |
-| `Start-CPGui` | Het venster: inventaris met selectief vernieuwen, netwerkscan, dashboard en log |
+| `Start-CPGui` | Het venster: inventaris met selectief vernieuwen, rapport, netwerkscan, dashboard, instellingen met verbindingstest en geplande taak, en log |
 | `Start-CPInteractive` | Het menu |
 
 Elke functie heeft help met voorbeelden:
