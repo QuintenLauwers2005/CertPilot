@@ -1439,6 +1439,36 @@ De grafische gebruikersinterface van de **CertPilot**-module is met **versie 1.1
   - **Een test van de knop "Dashboard openen" vond een fout in stap 3:** `@($null)` heeft in PowerShell één element. Zonder scan dacht het venster daarom dat er al een scan was, en scande het niet. De code filtert nu eerst de lege waarden weg.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
 
+### Correctie: onbereikbare servers in de geplande taak
+
+- **Datum:** 18 november 2026
+- **Aanleiding:** de geplande taak van extra 1 meldde in Teams "CertPilot: niets te vernieuwen", terwijl ze WEB1 niet kon bereiken.
+
+Naar aanleiding van een aanhoudend secure channel-probleem op WEB1 (vergelijkbaar met een eerder incident en op te lossen via `Test-ComputerSecureChannel -Repair`, `nltest /sc_reset` en een herstart) is de robuustheid van de **CertPilot**-module verder versterkt met betrekking tot onbereikbare servers. Voortaan breekt `Invoke-CPAutoRenewal` het vernieuwingsproces niet meer volledig af als een server onbereikbaar blijkt, maar worden deze waarschuwingen via de nieuwe private functie `Get-CPUnreachableServer.ps1` opgevangen en ondergebracht in een nieuwe `Unreachable`-eigenschap, zodat de overige servers wél worden vernieuwd en zowel de logboeken als de Teams-notificaties (via rode kaarten met de exacte oorzaak) proactief en helder informeren over de onbereikbare host. Deze structurele verbetering is onderbouwd met 9 nieuwe unit tests, waarmee het totale aantal geslaagde tests op **616** komt bij een codedekking van **95,9%** (met 0 analyzer-meldingen voor versie 1.1.0), en is direct klaar voor praktische verificatie in het lab.
+
+| Controle | Resultaat |
+|----------|-----------|
+| Log, geplande taak om 09:37 | "Server 192.168.56.20 mislukt: ... Access is denied", daarna "0 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt" en de Teams-melding "CertPilot: niets te vernieuwen" |
+| Venster, 13:31 | Dezelfde fout; 0 certificaten |
+| `Invoke-Command` met hetzelfde account | DC1 lukte, WEB1 gaf "Access is denied" |
+| Security-log van DC1 | Mislukte aanmeldingen van 192.168.56.20 (Kerberos) met status `0xC0000133` |
+| `w32tm /resync /force` op WEB1 | Gelukt, maar WEB1 bleef weigeren; de klokken lagen ongeveer een minuut uit elkaar |
+| `Test-ComputerSecureChannel` op WEB1 | `False` |
+| `Test-ComputerSecureChannel -Repair` | `False`, maar op DC1 kreeg het computeraccount van WEB1 wel een nieuw wachtwoord (`PasswordLastSet` 14:14:43) |
+| `nltest /sc_reset:certpilot.local` | `ERROR_ACCESS_DENIED` |
+| Na een herstart van WEB1 | `Test-ComputerSecureChannel` `True`; `Invoke-Command` vanaf de beheer-pc lukte weer |
+| Unit-tests na de correctie | 616 geslaagd, 0 mislukt, codedekking 95,9%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+| Labtest met `Stop-Service WinRM` op WEB1 | [aanvullen: `Success`, `Unreachable` en de kaart in Teams] |
+
+- **Designkeuzes:** [in eigen woorden herschrijven]
+  - **Een onbereikbare server maakt `Success` `$false`,** zodat de geplande taak met code 1 eindigt. De uitvoering ziet dan niet alle certificaten, en mag niet melden dat alles in orde is.
+  - **De waarschuwing van de inventaris wordt opgevangen met `-WarningVariable`,** in plaats van de inventaris te veranderen. Het menu en het venster tonen dezelfde waarschuwing al.
+  - **Een test laat `Get-CPRemoteCertificateData` echt falen,** omdat `Get-CPUnreachableServer` afhangt van de tekst van de waarschuwing. Verandert die tekst, dan valt de test om.
+- **Vaststellingen:** [in eigen woorden herschrijven]
+  - **Het secure channel van WEB1 was voor de tweede keer stuk.** [aanvullen: mogelijke oorzaak, bijvoorbeeld een teruggezette snapshot of een VM die lang uit stond]
+  - **Het herstel lukte pas na een herstart,** net als de eerste keer.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
+
 ## Afwerking
 
 - **Datum:** 17 november 2026
