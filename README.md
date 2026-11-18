@@ -134,7 +134,7 @@ Start-CPGui
 
 Een venster (WPF) met vier tabbladen:
 
-- **Inventaris:** tegels per status en een tabel met elk certificaat. Klik op een kolom om te sorteren, en zoek op naam, server, site, uitgever of status. Vink certificaten aan, of klik op "Selecteer wat aandacht vraagt", en klik op "Geselecteerde vernieuwen". Na een bevestiging worden ze aangevraagd en geïnstalleerd; een paneel boven de tabel toont het resultaat, met de reden van wat mislukte. "Rapport maken" schrijft het rapport in CSV en HTML; "Dashboard openen" werkt het dashboard bij en opent het.
+- **Inventaris:** tegels per status en een tabel met elk certificaat. Klik op een kolom om te sorteren, en zoek op naam, server, site, uitgever of status. Vink certificaten aan, of klik op "Selecteer wat aandacht vraagt", en klik op "Geselecteerde vernieuwen". Na een bevestiging worden ze aangevraagd en geïnstalleerd; een paneel boven de tabel toont het resultaat, met de reden van wat mislukte. "Rapport maken" schrijft het rapport in HTML (om te lezen) en CSV (voor Excel), met knoppen om elk bestand of de map te openen; "Dashboard openen" werkt het dashboard bij en opent het.
 - **Netwerkscan:** scant met het blok `Discovery` uit de configuratie, en markeert servers die niet in `Servers` staan en self-signed certificaten. Het dashboard gebruikt daarna deze scan.
 - **Instellingen:**
   - servers toevoegen en verwijderen; "Deze pc toevoegen" voegt `localhost` toe;

@@ -1092,13 +1092,39 @@ Describe 'Instellingen in het venster' -Skip:(-not $script:canShowWpf) {
             & $script:click $script:gui.Controls.ReloadButton
         }
 
-        It 'maakt het rapport met de getoonde inventaris en opent het HTML-bestand' {
+        It 'maakt het rapport, toont beide bestanden met knoppen, en opent zelf niets' {
             Mock Export-CPReport -ModuleName CertPilot { [System.IO.FileInfo]'C:\r\r.csv'; [System.IO.FileInfo]'C:\r\r.html' }
             $script:gui.Controls.ReportButton.IsEnabled | Should -BeTrue
             & $script:click $script:gui.Controls.ReportButton
+            $c = $script:gui.Controls
             Should -Invoke Export-CPReport -ModuleName CertPilot -Times 1 -Exactly
+            Should -Invoke Invoke-Item -ModuleName CertPilot -Times 0 -Exactly
+            $c.ResultPanel.Visibility | Should -Be 'Visible'
+            $c.ResultTitle.Text | Should -Be 'Rapport geschreven: 1 certificaten'
+            $c.ResultText.Text | Should -Be ("HTML (om te lezen of af te drukken): C:\r\r.html{0}CSV (voor Excel): C:\r\r.csv" -f [Environment]::NewLine)
+            $c.ReportActions.Visibility | Should -Be 'Visible'
+            $c.StatusText.Text | Should -Be 'Rapport geschreven in HTML en CSV.'
+        }
+
+        It 'opent het HTML-bestand, het CSV-bestand of de map met de knoppen' {
+            Mock Export-CPReport -ModuleName CertPilot { [System.IO.FileInfo]'C:\r\r.csv'; [System.IO.FileInfo]'C:\r\r.html' }
+            Mock Start-Process -ModuleName CertPilot { }
+            & $script:click $script:gui.Controls.ReportButton
+            & $script:click $script:gui.Controls.OpenHtmlButton
+            & $script:click $script:gui.Controls.OpenCsvButton
+            & $script:click $script:gui.Controls.OpenFolderButton
             Should -Invoke Invoke-Item -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'C:\r\r.html' }
-            $script:gui.Controls.StatusText.Text | Should -Be 'Rapport geschreven: C:\r\r.html (en .csv)'
+            Should -Invoke Invoke-Item -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq 'C:\r\r.csv' }
+            Should -Invoke Start-Process -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $FilePath -eq 'explorer.exe' -and ($ArgumentList -join ' ') -eq '/select,"C:\r\r.csv"'
+            }
+        }
+
+        It 'verbergt de knoppen van het rapport bij het resultaat van een vernieuwing' {
+            Mock Export-CPReport -ModuleName CertPilot { [System.IO.FileInfo]'C:\r\r.csv'; [System.IO.FileInfo]'C:\r\r.html' }
+            & $script:click $script:gui.Controls.ReportButton
+            InModuleScope CertPilot { Show-CPGuiResult -Summary ([PSCustomObject]@{ Text = '1 Geinstalleerd'; Lines = @(); Success = $true }) }
+            $script:gui.Controls.ReportActions.Visibility | Should -Be 'Collapsed'
         }
 
         It 'toont een fout van het rapport' {

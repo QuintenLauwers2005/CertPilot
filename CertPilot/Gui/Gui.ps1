@@ -30,6 +30,7 @@ $script:CPGuiControlNames = @(
     'TileVervallen', 'TileKritiek', 'TileWaarschuwing', 'TileOK', 'TileTotaal',
     'SearchBox', 'ReloadButton', 'DashboardButton', 'WarningPanel', 'WarningText', 'InventoryGrid',
     'ResultPanel', 'ResultTitle', 'ResultText', 'ResultCloseButton',
+    'ReportActions', 'OpenHtmlButton', 'OpenCsvButton', 'OpenFolderButton',
     'SelectAttentionButton', 'ClearSelectionButton', 'RenewButton',
     'ScanTab', 'ScanSourceText', 'ScanButton', 'ScanSummaryText', 'ScanGrid',
     'LogPathText', 'LogBox', 'LogReloadButton', 'ReportButton',
@@ -297,6 +298,7 @@ function Initialize-CPGui {
         ServerItems       = [System.Collections.ObjectModel.ObservableCollection[string]]::new()
         ConnectionRows    = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
         TaskExists        = $false
+        Report            = $null
         Job               = $null
         Busy              = $false
     }
@@ -336,6 +338,9 @@ function Initialize-CPGui {
     $controls.ClearSelectionButton.Add_Click({ Select-CPGuiRow -None })
     $controls.RenewButton.Add_Click({ Invoke-CPGuiRenewal })
     $controls.ResultCloseButton.Add_Click({ $script:CPGui.Controls.ResultPanel.Visibility = 'Collapsed' })
+    $controls.OpenHtmlButton.Add_Click({ Open-CPGuiReport -Kind Html })
+    $controls.OpenCsvButton.Add_Click({ Open-CPGuiReport -Kind Csv })
+    $controls.OpenFolderButton.Add_Click({ Open-CPGuiReport -Kind Folder })
     # Een vinkje in de tabel: Checked en Unchecked komen van de CheckBox in de rij.
     $onCheck = {
         # $args[1] is de RoutedEventArgs; de bron is de CheckBox, met de rij als DataContext.
@@ -882,6 +887,8 @@ function Show-CPGuiResult {
     $controls.ResultTitle.Text = 'Vernieuwing klaar: {0}' -f $Summary.Text
     $controls.ResultText.Text = $lines -join [Environment]::NewLine
     $controls.ResultText.Visibility = if ($lines.Count -gt 0) { 'Visible' } else { 'Collapsed' }
+    # De knoppen voor een rapport horen niet bij een vernieuwing.
+    $controls.ReportActions.Visibility = 'Collapsed'
     if ($success) {
         $controls.ResultPanel.Background = $brush.ConvertFromString('#EBFBEE')
         $controls.ResultPanel.BorderBrush = $brush.ConvertFromString('#8CE99A')
@@ -1505,7 +1512,11 @@ function Show-CPGuiConnectionResult {
 function Invoke-CPGuiReport {
     <#
     .SYNOPSIS
-        Maakt een rapport in CSV en HTML van de getoonde inventaris, zoals keuze 2 van het menu, en opent het HTML-rapport.
+        Maakt een rapport in CSV en HTML van de getoonde inventaris, zoals keuze 2 van het menu.
+    .DESCRIPTION
+        Het paneel boven de tabel toont beide bestanden, met knoppen om het HTML-rapport,
+        het CSV-bestand of de map te openen. Het venster opent zelf niets: zo is het
+        duidelijk dat er twee bestanden zijn, en kies je zelf welk je nodig hebt.
     #>
     [CmdletBinding()]
     [OutputType([void])]
@@ -1526,12 +1537,63 @@ function Invoke-CPGuiReport {
         return
     }
     $html = $files | Where-Object { $_.Extension -eq '.html' } | Select-Object -First 1
-    if ($html) {
-        Show-CPGuiStatus -Busy $false -Message ('Rapport geschreven: {0} (en .csv)' -f $html.FullName)
-        Invoke-Item -LiteralPath $html.FullName
-    }
-    else {
+    $csv = $files | Where-Object { $_.Extension -eq '.csv' } | Select-Object -First 1
+    if (-not $html -and -not $csv) {
         Show-CPGuiStatus -Busy $false -Message 'Het rapport werd niet geschreven.'
+        return
+    }
+    $script:CPGui.Report = @{
+        Html = if ($html) { $html.FullName } else { $null }
+        Csv  = if ($csv) { $csv.FullName } else { $null }
+    }
+
+    $controls = $script:CPGui.Controls
+    $brush = [System.Windows.Media.BrushConverter]::new()
+    $lines = @(
+        if ($html) { 'HTML (om te lezen of af te drukken): {0}' -f $html.FullName }
+        if ($csv) { 'CSV (voor Excel): {0}' -f $csv.FullName }
+    )
+    $controls.ResultTitle.Text = 'Rapport geschreven: {0} certificaten' -f @($script:CPGui.Items).Count
+    $controls.ResultText.Text = $lines -join [Environment]::NewLine
+    $controls.ResultText.Visibility = 'Visible'
+    $controls.OpenHtmlButton.Visibility = if ($html) { 'Visible' } else { 'Collapsed' }
+    $controls.OpenCsvButton.Visibility = if ($csv) { 'Visible' } else { 'Collapsed' }
+    $controls.ReportActions.Visibility = 'Visible'
+    $controls.ResultPanel.Background = $brush.ConvertFromString('#EBFBEE')
+    $controls.ResultPanel.BorderBrush = $brush.ConvertFromString('#8CE99A')
+    $controls.ResultTitle.Foreground = $brush.ConvertFromString('#1B5E20')
+    $controls.ResultPanel.Visibility = 'Visible'
+    Show-CPGuiStatus -Busy $false -Message 'Rapport geschreven in HTML en CSV.'
+}
+
+function Open-CPGuiReport {
+    <#
+    .SYNOPSIS
+        Opent het laatste rapport: het HTML-bestand, het CSV-bestand, of de map in Verkenner.
+    .PARAMETER Kind
+        Html, Csv of Folder.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('Html', 'Csv', 'Folder')]
+        [string]$Kind
+    )
+
+    $report = $script:CPGui.Report
+    if (-not $report) {
+        return
+    }
+    if ($Kind -eq 'Folder') {
+        # Verkenner opent de map met het bestand geselecteerd.
+        $file = if ($report.Csv) { $report.Csv } else { $report.Html }
+        Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $file)
+        return
+    }
+    $file = $report[$Kind]
+    if ($file) {
+        Invoke-Item -LiteralPath $file
     }
 }
 

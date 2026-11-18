@@ -235,6 +235,13 @@
                             <StackPanel>
                                 <TextBlock x:Name="ResultTitle" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="ResultText" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <StackPanel x:Name="ReportActions" Orientation="Horizontal" Margin="0,8,0,0" Visibility="Collapsed">
+                                    <Button x:Name="OpenHtmlButton" Margin="0" Content="HTML-rapport openen"/>
+                                    <Button x:Name="OpenCsvButton" Content="CSV openen" Style="{StaticResource SecondaryButton}"
+                                            ToolTip="Opent het CSV-bestand, bijvoorbeeld in Excel"/>
+                                    <Button x:Name="OpenFolderButton" Content="Map openen" Style="{StaticResource SecondaryButton}"
+                                            ToolTip="Opent de map met de rapporten in Verkenner"/>
+                                </StackPanel>
                             </StackPanel>
                         </DockPanel>
                     </Border>
