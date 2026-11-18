@@ -41,7 +41,7 @@ Daarnaast:
 
 - `Invoke-CPAutoRenewal` doet de hele keten zonder vragen, en `Register-CPScheduledTask` laat dat elke dag gebeuren.
 - `Find-CPTlsEndpoint` scant het netwerk zoals een browser, zonder account, en toont ook certificaten op servers die niet in de configuratie staan.
-- Wie de functies niet wil kennen, gebruikt het menu `Start-CPInteractive`.
+- Wie de functies niet wil kennen, gebruikt het venster `Start-CPGui` of het menu `Start-CPInteractive`.
 
 **De belangrijkste eigenschappen:**
 
@@ -122,6 +122,21 @@ Een relatief pad bij `LogPath` of `ReportPath` geldt tegenover de map van het co
 CertPilot controleert het bestand bij het inlezen. Een ontbrekende sleutel of een ongeldige waarde geeft meteen een duidelijke fout, bijvoorbeeld `CriticalDays ontbreekt in de configuratie.`
 
 ## Gebruik
+
+### Met het venster
+
+```powershell
+Import-Module .\CertPilot\CertPilot.psd1
+Start-CPGui
+```
+
+Een venster (WPF) met drie tabbladen:
+
+- **Inventaris:** tegels per status en een tabel met elk certificaat. Klik op een kolom om te sorteren, en zoek op naam, server, site, uitgever of status. Vink certificaten aan, of klik op "Selecteer wat aandacht vraagt", en klik op "Geselecteerde vernieuwen". Na een bevestiging worden ze aangevraagd en geïnstalleerd; een paneel boven de tabel toont het resultaat, met de reden van wat mislukte. "Dashboard openen" werkt het dashboard bij en opent het.
+- **Netwerkscan:** scant met het blok `Discovery` uit de configuratie, en markeert servers die niet in `Servers` staan en self-signed certificaten. Het dashboard gebruikt daarna deze scan.
+- **Log van vandaag:** de laatste regels van het logbestand.
+
+De servers worden op de achtergrond bevraagd, zodat het venster blijft reageren. Zolang er een vernieuwing loopt, kan het venster niet sluiten. Het venster werkt alleen op Windows met een bureaublad; het menu en de geplande taak werken ook zonder.
 
 ### Met het menu
 
@@ -211,6 +226,7 @@ De taak draait als de huidige gebruiker, alleen als die aangemeld is, zodat Wind
 | `Invoke-CPAutoRenewal` | De volledige keten zonder vragen, met het account uit een bestand: inventaris, vernieuwen, installeren, rapport, dashboard en melding |
 | `Register-CPScheduledTask` | Maakt een geplande taak die elke dag `Invoke-CPAutoRenewal` uitvoert |
 | `Unregister-CPScheduledTask` | Verwijdert die taak |
+| `Start-CPGui` | Het venster: inventaris met selectief vernieuwen, netwerkscan, dashboard en log |
 | `Start-CPInteractive` | Het menu |
 
 Elke functie heeft help met voorbeelden:
@@ -282,6 +298,7 @@ CertPilot\
   Private\              interne hulpfuncties, een per bestand
   Providers\            waar certificaten vandaan komen (Acme.ps1, Adcs.ps1)
   Targets\              waar certificaten naartoe gaan (IIS.ps1, RDP.ps1)
+  Gui\                  het venster van Start-CPGui: CertPilot.xaml (opmaak) en Gui.ps1 (code)
   Config\               CertPilot.example.psd1, en je eigen CertPilot.psd1
 Tests\
   Unit\                 Pester-tests met mocks, draaien overal en in CI

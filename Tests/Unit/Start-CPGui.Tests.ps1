@@ -598,6 +598,149 @@ Describe 'Vernieuwen vanuit het venster' -Skip:(-not $script:canShowWpf) {
     }
 }
 
+Describe 'Get-CPGuiDiscoveryText' {
+    It 'beschrijft <Case>' -TestCases @(
+        @{ Case = 'geen blok'; Discovery = $null; Expected = 'Er is geen blok Discovery in de configuratie. Zet er een in om het netwerk te scannen (zie CertPilot.example.psd1).' }
+        @{ Case = 'een zone met twee poorten'; Discovery = [PSCustomObject]@{ ZoneName = 'certpilot.local'; DnsServer = '192.168.56.10'; Subnet = @(); Port = @(443, 3389) }; Expected = 'Bron: DNS-zone certpilot.local via 192.168.56.10, poorten 443, 3389.' }
+        @{ Case = 'een subnet zonder poorten'; Discovery = [PSCustomObject]@{ ZoneName = $null; DnsServer = $null; Subnet = @('192.168.56.0/24'); Port = @() }; Expected = 'Bron: subnet 192.168.56.0/24, poort 443.' }
+        @{ Case = 'zone en subnetten'; Discovery = [PSCustomObject]@{ ZoneName = 'lab'; DnsServer = 'dc1'; Subnet = @('10.0.0.0/30', '10.0.1.0/30'); Port = @(8443) }; Expected = 'Bron: DNS-zone lab via dc1 en subnet 10.0.0.0/30, 10.0.1.0/30, poort 8443.' }
+    ) {
+        InModuleScope CertPilot -Parameters @{ Discovery = $Discovery } { param($Discovery) Get-CPGuiDiscoveryText -Discovery $Discovery } |
+            Should -Be $Expected
+    }
+}
+
+Describe 'ConvertTo-CPGuiScanRow' {
+    It 'vat samen wat aandacht vraagt' {
+        $endpoint = [PSCustomObject]@{
+            ComputerName = 'printer.certpilot.local'; Address = '192.168.56.30'; Port = 443
+            Subject = 'CN=printer'; DnsNames = @('printer.certpilot.local', 'printer'); Issuer = 'CN=printer'; SelfSigned = $true
+            Thumbprint = 'AB'; DaysRemaining = -3; Status = 'Vervallen'; Problem = 'TLS 1.0'; InConfiguration = $false
+        }
+        $row = InModuleScope CertPilot -Parameters @{ Endpoint = $endpoint } { param($Endpoint) $null, $Endpoint | ConvertTo-CPGuiScanRow }
+        $row.Name | Should -Be 'printer.certpilot.local, printer'
+        $row.Issuer | Should -Be 'Self-signed'
+        $row.Remark | Should -Be 'niet in Servers; self-signed; TLS 1.0'
+        $row.StatusOrder | Should -Be 0
+        $row.Port | Should -Be 443
+        $row.Item | Should -Be $endpoint
+    }
+
+    It 'laat de opmerking leeg voor een beheerd certificaat, en de uitgever leeg zonder certificaat' {
+        $managed = [PSCustomObject]@{ ComputerName = 'web1'; Subject = 'CN=web1.certpilot.local'; DnsNames = @(); Issuer = 'CN=Lab CA'; SelfSigned = $false; Status = 'OK'; InConfiguration = $true }
+        $empty = [PSCustomObject]@{ ComputerName = 'x'; Subject = $null; DnsNames = @(); Issuer = $null; Status = $null; InConfiguration = $null; Problem = 'Geen TLS' }
+        $rows = InModuleScope CertPilot -Parameters @{ Items = @($managed, $empty) } { param($Items) $Items | ConvertTo-CPGuiScanRow }
+        $rows[0].Name | Should -Be 'web1.certpilot.local'
+        $rows[0].Issuer | Should -Be 'Lab CA'
+        $rows[0].Remark | Should -Be ''
+        $rows[1].Issuer | Should -Be ''
+        $rows[1].Remark | Should -Be 'Geen TLS'
+        $rows[1].StatusOrder | Should -Be 4
+    }
+}
+
+Describe 'De netwerkscan in het venster' -Skip:(-not $script:canShowWpf) {
+    BeforeEach {
+        Mock Write-CPLog -ModuleName CertPilot { }
+        Mock Invoke-Item -ModuleName CertPilot { }
+        Mock Invoke-CPGuiJob -ModuleName CertPilot {
+            $script:jobParameters = $Parameters
+            $script:jobScript = $ScriptBlock
+            & $OnComplete $script:jobResult $script:jobMessages
+        }
+        $script:jobMessages = @()
+        $script:jobResult = @(New-StatusItem -Name 'ok-01' -DaysRemaining 200 -Status 'OK')
+        $script:endpoints = @(
+            [PSCustomObject]@{ ComputerName = 'web1.certpilot.local'; Address = '192.168.56.20'; Port = 443; Subject = 'CN=web1'; DnsNames = @('web1.certpilot.local'); Issuer = 'CN=Lab CA'; SelfSigned = $false; DaysRemaining = 200; Status = 'OK'; InConfiguration = $true }
+            [PSCustomObject]@{ ComputerName = 'dc1.certpilot.local'; Address = '192.168.56.10'; Port = 3389; Subject = 'CN=dc1'; DnsNames = @('dc1.certpilot.local'); Issuer = 'CN=dc1'; SelfSigned = $true; DaysRemaining = 5; Status = 'Kritiek'; InConfiguration = $false }
+        )
+        $script:click = {
+            param($button)
+            $button.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+        }
+        $script:open = {
+            param($Discovery)
+            InModuleScope CertPilot -Parameters @{ Discovery = $Discovery } {
+                param($Discovery)
+                Initialize-CPGui -Window (Import-CPGuiWindow) -Configuration ([PSCustomObject]@{ Servers = @('WEB1'); Discovery = $Discovery })
+                Invoke-CPGuiInventory
+            }
+            InModuleScope CertPilot { $script:CPGui }
+        }
+        $script:discovery = [PSCustomObject]@{ ZoneName = 'certpilot.local'; DnsServer = '192.168.56.10'; Subnet = @(); Port = @(443, 3389) }
+    }
+
+    It 'kan niet scannen zonder blok Discovery, en zegt waarom' {
+        $gui = & $script:open $null
+        $gui.Controls.ScanButton.IsEnabled | Should -BeFalse
+        $gui.Controls.ScanSourceText.Text | Should -BeLike 'Er is geen blok Discovery*'
+        InModuleScope CertPilot { Invoke-CPGuiScan }
+        Should -Invoke Invoke-CPGuiJob -ModuleName CertPilot -Times 1 -Exactly -Because 'alleen de inventaris liep'
+    }
+
+    It 'scant, vult de tabel en vat samen' {
+        $gui = & $script:open $script:discovery
+        $gui.Controls.ScanButton.IsEnabled | Should -BeTrue
+        $gui.Controls.ScanSourceText.Text | Should -Be 'Bron: DNS-zone certpilot.local via 192.168.56.10, poorten 443, 3389.'
+        $script:jobResult = $script:endpoints
+        $script:jobMessages = @('192.168.56.99: time-out')
+        & $script:click $gui.Controls.ScanButton
+
+        @($gui.ScanRows).ComputerName | Should -Be @('dc1.certpilot.local', 'web1.certpilot.local')
+        $gui.Controls.ScanSummaryText.Text | Should -BeLike ("2 certificaat/certificaten gevonden: 1 op een server die niet in Servers staat, 1 self-signed. Gescand om *{0}192.168.56.99: time-out" -f [Environment]::NewLine)
+        $gui.Controls.StatusText.Text | Should -Be 'Netwerkscan klaar: 2 certificaat/certificaten.'
+        @($gui.Scan).Count | Should -Be 2
+    }
+
+    It 'zegt het als er niets gevonden is' {
+        $gui = & $script:open $script:discovery
+        $script:jobResult = @()
+        & $script:click $gui.Controls.ScanButton
+        $gui.Controls.ScanSummaryText.Text | Should -Be 'Geen certificaten gevonden.'
+    }
+
+    It 'roept Find-CPTlsEndpoint aan in de taak' {
+        Mock Find-CPTlsEndpoint -ModuleName CertPilot { 'gescand' }
+        $null = & $script:open $script:discovery
+        $script:jobResult = @()
+        InModuleScope CertPilot { Invoke-CPGuiScan }
+        $call = @{ ScriptBlock = $script:jobScript; Parameters = $script:jobParameters }
+        InModuleScope CertPilot -Parameters @{ Call = $call } {
+            param($Call)
+            & $Call.ScriptBlock -Credential $Call.Parameters.Credential -ConfigurationPath ''
+        } | Should -Be 'gescand'
+    }
+
+    It 'gebruikt de scan van het tabblad voor het dashboard, in plaats van opnieuw te scannen' {
+        $gui = & $script:open $script:discovery
+        $script:jobResult = $script:endpoints
+        & $script:click $gui.Controls.ScanButton
+        $script:jobResult = @([PSCustomObject]@{ FullName = 'C:\rapporten\certpilot-dashboard.html' })
+        & $script:click $gui.Controls.DashboardButton
+
+        $script:jobParameters.Scan | Should -BeFalse
+        @($script:jobParameters.Scanned).Count | Should -Be 2
+        $gui.Controls.StatusText.Text | Should -Be 'Dashboard geschreven: C:\rapporten\certpilot-dashboard.html'
+    }
+
+    It 'geeft een bewaarde scan door aan Export-CPDashboard' {
+        Mock Export-CPDashboard -ModuleName CertPilot { $script:dashboardScan = $Scan; [PSCustomObject]@{ FullName = 'x' } }
+        Mock Find-CPTlsEndpoint -ModuleName CertPilot { throw 'mag niet opnieuw scannen' }
+        $gui = & $script:open $script:discovery
+        $script:jobResult = $script:endpoints
+        & $script:click $gui.Controls.ScanButton
+        $script:jobResult = @([PSCustomObject]@{ FullName = 'x' })
+        & $script:click $gui.Controls.DashboardButton
+        $call = @{ ScriptBlock = $script:jobScript; Parameters = $script:jobParameters }
+        $null = InModuleScope CertPilot -Parameters @{ Call = $call } {
+            param($Call)
+            $p = $Call.Parameters
+            & $Call.ScriptBlock -Items $p.Items -Credential $p.Credential -ConfigurationPath '' -Scan $p.Scan -Scanned $p.Scanned
+        }
+        @($script:dashboardScan).Count | Should -Be 2
+    }
+}
+
 Describe 'Start-CPGui' {
     BeforeEach {
         Mock Write-CPLog -ModuleName CertPilot { }

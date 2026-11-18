@@ -58,6 +58,34 @@
         <Style x:Key="TileLabel" TargetType="TextBlock">
             <Setter Property="Foreground" Value="#52606D"/>
         </Style>
+        <Style x:Key="Table" TargetType="DataGrid">
+            <Setter Property="AutoGenerateColumns" Value="False"/>
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="CanUserAddRows" Value="False"/>
+            <Setter Property="CanUserResizeRows" Value="False"/>
+            <Setter Property="HeadersVisibility" Value="Column"/>
+            <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="#EDF2F7"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="RowBackground" Value="White"/>
+            <Setter Property="AlternatingRowBackground" Value="#FAFBFC"/>
+            <Setter Property="BorderBrush" Value="#D9E2EC"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="RowHeight" Value="32"/>
+            <Setter Property="SelectionMode" Value="Extended"/>
+            <Setter Property="ColumnHeaderStyle">
+                <Setter.Value>
+                    <Style TargetType="DataGridColumnHeader">
+                        <Setter Property="Background" Value="#F0F4F8"/>
+                        <Setter Property="Foreground" Value="#2F3E4E"/>
+                        <Setter Property="FontWeight" Value="SemiBold"/>
+                        <Setter Property="Padding" Value="8,7"/>
+                        <Setter Property="BorderBrush" Value="#D9E2EC"/>
+                        <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="Cell" TargetType="TextBlock">
             <Setter Property="Margin" Value="8,0"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -66,6 +94,30 @@
         <Style x:Key="CellRight" TargetType="TextBlock" BasedOn="{StaticResource Cell}">
             <Setter Property="HorizontalAlignment" Value="Right"/>
         </Style>
+        <DataTemplate x:Key="StatusCell">
+            <Border x:Name="Pill" CornerRadius="10" Padding="9,2" Margin="6,0"
+                    HorizontalAlignment="Left" VerticalAlignment="Center" Background="#EDF2F7">
+                <TextBlock x:Name="PillText" Text="{Binding Status}" FontSize="12" FontWeight="SemiBold"/>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="Vervallen">
+                    <Setter TargetName="Pill" Property="Background" Value="#F8D7DA"/>
+                    <Setter TargetName="PillText" Property="Foreground" Value="#842029"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Kritiek">
+                    <Setter TargetName="Pill" Property="Background" Value="#FFE3C2"/>
+                    <Setter TargetName="PillText" Property="Foreground" Value="#8A3B00"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="Waarschuwing">
+                    <Setter TargetName="Pill" Property="Background" Value="#FFF3BF"/>
+                    <Setter TargetName="PillText" Property="Foreground" Value="#6B5300"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="OK">
+                    <Setter TargetName="Pill" Property="Background" Value="#D3F9D8"/>
+                    <Setter TargetName="PillText" Property="Foreground" Value="#1B5E20"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
     </Window.Resources>
 
     <DockPanel>
@@ -154,21 +206,7 @@
                         </DockPanel>
                     </Border>
 
-                    <DataGrid x:Name="InventoryGrid" Grid.Row="4" AutoGenerateColumns="False" IsReadOnly="True"
-                              CanUserAddRows="False" CanUserResizeRows="False" HeadersVisibility="Column"
-                              GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF2F7"
-                              Background="White" RowBackground="White" AlternatingRowBackground="#FAFBFC"
-                              BorderBrush="#D9E2EC" BorderThickness="1" RowHeight="32" SelectionMode="Extended">
-                        <DataGrid.ColumnHeaderStyle>
-                            <Style TargetType="DataGridColumnHeader">
-                                <Setter Property="Background" Value="#F0F4F8"/>
-                                <Setter Property="Foreground" Value="#2F3E4E"/>
-                                <Setter Property="FontWeight" Value="SemiBold"/>
-                                <Setter Property="Padding" Value="8,7"/>
-                                <Setter Property="BorderBrush" Value="#D9E2EC"/>
-                                <Setter Property="BorderThickness" Value="0,0,1,1"/>
-                            </Style>
-                        </DataGrid.ColumnHeaderStyle>
+                    <DataGrid x:Name="InventoryGrid" Grid.Row="4" Style="{StaticResource Table}">
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow">
                                 <Setter Property="ToolTip" Value="{Binding Thumbprint}"/>
@@ -183,34 +221,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="Status" SortMemberPath="StatusOrder" Width="130">
-                                <DataGridTemplateColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <Border x:Name="Pill" CornerRadius="10" Padding="9,2" Margin="6,0"
-                                                HorizontalAlignment="Left" VerticalAlignment="Center" Background="#EDF2F7">
-                                            <TextBlock x:Name="PillText" Text="{Binding Status}" FontSize="12" FontWeight="SemiBold"/>
-                                        </Border>
-                                        <DataTemplate.Triggers>
-                                            <DataTrigger Binding="{Binding Status}" Value="Vervallen">
-                                                <Setter TargetName="Pill" Property="Background" Value="#F8D7DA"/>
-                                                <Setter TargetName="PillText" Property="Foreground" Value="#842029"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding Status}" Value="Kritiek">
-                                                <Setter TargetName="Pill" Property="Background" Value="#FFE3C2"/>
-                                                <Setter TargetName="PillText" Property="Foreground" Value="#8A3B00"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding Status}" Value="Waarschuwing">
-                                                <Setter TargetName="Pill" Property="Background" Value="#FFF3BF"/>
-                                                <Setter TargetName="PillText" Property="Foreground" Value="#6B5300"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding Status}" Value="OK">
-                                                <Setter TargetName="Pill" Property="Background" Value="#D3F9D8"/>
-                                                <Setter TargetName="PillText" Property="Foreground" Value="#1B5E20"/>
-                                            </DataTrigger>
-                                        </DataTemplate.Triggers>
-                                    </DataTemplate>
-                                </DataGridTemplateColumn.CellTemplate>
-                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Status" SortMemberPath="StatusOrder" Width="130" CellTemplate="{StaticResource StatusCell}"/>
                             <DataGridTextColumn Header="Naam" Binding="{Binding Name}" Width="2*" ElementStyle="{StaticResource Cell}"/>
                             <DataGridTextColumn Header="Server" Binding="{Binding ComputerName}" Width="90" ElementStyle="{StaticResource Cell}"/>
                             <DataGridTextColumn Header="Sites" Binding="{Binding Sites}" Width="1.5*" ElementStyle="{StaticResource Cell}"/>
@@ -226,6 +237,47 @@
                         <Button x:Name="ClearSelectionButton" DockPanel.Dock="Left" Style="{StaticResource SecondaryButton}" Content="Selectie wissen"/>
                         <Button x:Name="RenewButton" DockPanel.Dock="Right" Content="Geselecteerde vernieuwen"/>
                     </DockPanel>
+                </Grid>
+            </TabItem>
+
+            <TabItem x:Name="ScanTab" Header="Netwerkscan" Padding="14,5">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <DockPanel Grid.Row="0" LastChildFill="False">
+                        <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                            <TextBlock Text="Certificaten in het netwerk, ook op servers die niet in Servers staan" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="ScanSourceText" Foreground="#52606D" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <Button x:Name="ScanButton" DockPanel.Dock="Right" Content="Scannen"/>
+                    </DockPanel>
+
+                    <Border Grid.Row="1" Background="White" BorderBrush="#D9E2EC" BorderThickness="1" CornerRadius="6"
+                            Padding="12,8" Margin="0,12,0,10">
+                        <TextBlock x:Name="ScanSummaryText" Text="Nog niet gescand." TextWrapping="Wrap"/>
+                    </Border>
+
+                    <DataGrid x:Name="ScanGrid" Grid.Row="2" Style="{StaticResource Table}">
+                        <DataGrid.RowStyle>
+                            <Style TargetType="DataGridRow">
+                                <Setter Property="ToolTip" Value="{Binding Thumbprint}"/>
+                            </Style>
+                        </DataGrid.RowStyle>
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Status" SortMemberPath="StatusOrder" Width="130" CellTemplate="{StaticResource StatusCell}"/>
+                            <DataGridTextColumn Header="Server" Binding="{Binding ComputerName}" Width="1.2*" ElementStyle="{StaticResource Cell}"/>
+                            <DataGridTextColumn Header="Adres" Binding="{Binding Address}" Width="110" ElementStyle="{StaticResource Cell}"/>
+                            <DataGridTextColumn Header="Poort" Binding="{Binding Port}" Width="60" ElementStyle="{StaticResource CellRight}"/>
+                            <DataGridTextColumn Header="Naam in het certificaat" Binding="{Binding Name}" Width="1.5*" ElementStyle="{StaticResource Cell}"/>
+                            <DataGridTextColumn Header="Dagen" Binding="{Binding DaysRemaining}" Width="70" ElementStyle="{StaticResource CellRight}"/>
+                            <DataGridTextColumn Header="Uitgever" Binding="{Binding Issuer}" Width="1.2*" ElementStyle="{StaticResource Cell}"/>
+                            <DataGridTextColumn Header="Opmerking" Binding="{Binding Remark}" Width="1.5*" ElementStyle="{StaticResource Cell}"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
                 </Grid>
             </TabItem>
 

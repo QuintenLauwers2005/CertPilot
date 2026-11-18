@@ -36,7 +36,7 @@ Ik vergeleek elk onderdeel met dezelfde vijf criteria:
 | 10 | Certificaat installeren | `CommitChanges`, PFX als bytes | Binding opnieuw maken, PFX kopiëren met `Copy-Item -ToSession` | Gekozen opties; `Copy-Item -ToSession` mislukte in de tests |
 | 11 | Architectuur | Aanvragen en installeren apart, met providers (ACME, AD CS) en targets (IIS, RDP) | Alles in één functie | Beide gebouwd en getest |
 | 12 | Configuratie | `.psd1` met `Import-PowerShellDataFile` | JSON, alleen parameters | `.psd1` getest |
-| 13 | Interactie | Consolemenu | Out-GridView, WinForms | Menu en Out-GridView; WinForms niet, met reden |
+| 13 | Interactie | Consolemenu, en later een venster (onderdeel 23) | Out-GridView, WinForms | Menu en Out-GridView; WinForms niet, met reden |
 | 14 | Rapport | ConvertTo-Html | PSWriteHTML | Beide |
 | 15 | Testen en CI | Vaste versies, unittests in CI, integratietests lokaal | Nieuwste versies, alles in CI | Beide pogingen |
 | 16 | Bestaande tools | Een eigen centrale tool | simple-acme, Certify The Web, Keyfactor/Venafi/Sectigo | simple-acme getest |
@@ -46,8 +46,9 @@ Ik vergeleek elk onderdeel met dezelfde vijf criteria:
 | 20 | Tweede target | Remote Desktop via `Win32_TSGeneralSetting` | | Gebouwd en getest |
 | 21 | Tweede CA | AD CS op DC1, eigen CSR met `certreq -submit` | `Get-Certificate`, aanvragen vanaf WEB1, een aparte CA-server | `Get-Certificate` en `certreq -submit` |
 | 22 | Dashboard | Eigen HTML, zonder externe bestanden | PSWriteHTML | Beide (onderdeel 14) |
+| 23 | Venster | WPF met XAML, dunne laag boven de publieke functies | WinForms, een mooiere console (PwshSpectreConsole), een extensie voor VS Code, een lokale webapp | WPF gebouwd en getest |
 
-De onderdelen 2, 4, 5, 6, 10 en 11 zijn uitgebreid beschreven: daar zat het meeste ontwerpwerk voor het MVP. De onderdelen 17 tot 22 horen bij de extra's. [in eigen woorden herschrijven]
+De onderdelen 2, 4, 5, 6, 10 en 11 zijn uitgebreid beschreven: daar zat het meeste ontwerpwerk voor het MVP. De onderdelen 17 tot 23 horen bij de extra's. [in eigen woorden herschrijven]
 
 ---
 
@@ -302,6 +303,8 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 
 **Keuze:** het consolemenu `Start-CPInteractive`. Het werkt overal, ook zonder grafisch bureaublad, en is volledig getest door `Read-Host` te vervangen door een vaste reeks antwoorden. Out-GridView kan later een extra keuze in het menu worden. Het menu kreeg met de extra's keuze 5 (netwerk scannen) en keuze 6 (dashboard openen). [in eigen woorden herschrijven]
 
+**Later herzien:** na de extra's kwam er toch een venster bij, naast het menu. De bezwaren hierboven bleven gelden, maar bleken op te lossen: zie onderdeel 23. [in eigen woorden herschrijven]
+
 **Logboek:** "Stap 3: het menu", "Designtests", test 13.
 
 ### 14. Rapport
@@ -340,7 +343,7 @@ De echte test tegen DC1 en een test met een onbereikbare server staan in het log
 
 ## Extra's
 
-Na het MVP bouwde ik acht extra's uit mijn voorstel. Elk extra had zijn eigen keuzes; hieronder de belangrijkste. Een extra telde pas als klaar na een test in het labo.
+Na het MVP bouwde ik acht extra's uit mijn voorstel. Elk extra had zijn eigen keuzes; hieronder de belangrijkste. Een extra telde pas als klaar na een test in het labo. Het venster (onderdeel 23) stond niet in het voorstel en kwam er als laatste bij. [in eigen woorden herschrijven]
 
 ### 17. De geplande taak
 
@@ -451,6 +454,39 @@ Ook de snelheid vroeg een keuze. De eerste versie startte een runspace per eindp
 **In de keten:** de geplande taak werkt het dashboard bij na elke uitvoering. Een mislukt dashboard laat de vernieuwing niet mislukken. [in eigen woorden herschrijven]
 
 **Logboek:** "Extra 8: een HTML-dashboard".
+
+### 23. Een venster: Start-CPGui
+
+**Waarom:** het menu werkt, maar toont alles als tekst, en vernieuwen kan alleen voor alles wat aandacht vraagt. Een venster maakt de status in één oogopslag zichtbaar, en laat toe om zelf te kiezen welke certificaten vernieuwd worden. [in eigen woorden herschrijven]
+
+**Alternatieven:**
+
+| Optie | Voor | Tegen |
+|-------|------|-------|
+| WPF met XAML | Opmaak los van de code, tabel met sorteren en binding, zit in .NET op Windows | Alleen Windows met een bureaublad, STA-thread nodig |
+| WinForms | Eenvoudig, ook in .NET | Opmaak in code, minder mooi, geen binding met stijlen |
+| Een mooiere console (PwshSpectreConsole) | Werkt overal, makkelijk te testen | Externe module, blijft een console |
+| Een extensie voor VS Code | Mooi geïntegreerd | TypeScript in plaats van PowerShell, afhankelijk van een editor |
+| Een lokale webapp (bijvoorbeeld Pode) | Werkt in de browser | Een webserver die certificaten vervangt, heeft authenticatie en CSRF-bescherming nodig |
+
+**Keuze:** WPF, met de opmaak in `Gui\CertPilot.xaml` en de code in `Gui\Gui.ps1`. Het venster heeft geen eigen logica voor certificaten: het roept dezelfde publieke functies aan als het menu. [in eigen woorden herschrijven]
+
+**De bezwaren uit onderdeel 13, en hoe ze opgelost zijn:**
+
+- *Niet te testen met Pester.* Wat het venster toont, komt uit kleine functies zonder WPF: de rijen, de tellingen, het filter, de samenvatting van een vernieuwing. Die zijn gewoon te testen. Daarnaast laden de tests de echte XAML zonder het venster te tonen, en klikken ze op de knoppen met `RaiseEvent`. De achtergrondtaak wordt in die tests vervangen door een mock die meteen antwoordt. Wat niet te testen valt, zoals of het venster vloeiend blijft, is getest in het labo.
+- *Een grafisch bureaublad.* Dat blijft zo, maar het menu en de geplande taak blijven bestaan voor wie er geen heeft. `Start-CPGui` zegt het duidelijk als het niet op Windows of niet in een STA-thread draait.
+- *Veel code.* Dat klopte: bij de afwerking ongeveer 300 regels XAML en 1150 regels PowerShell, waarvan een groot deel help en commentaar, plus 780 regels tests. Het menu is ongeveer 260 regels.
+
+**Op de achtergrond:** de servers bevragen duurt seconden tot minuten. In de thread van het venster zou het venster zolang bevriezen. Daarom loopt elke taak in een eigen runspace met CertPilot geladen, en kijkt een timer van het venster elke 200 ms of ze klaar is. Er loopt telkens maar één taak: de knoppen staan uit zolang ze loopt. Tijdens een vernieuwing kan het venster niet sluiten, zodat er geen certificaat aangevraagd maar niet geïnstalleerd blijft. Een inventaris of een scan mag wel afgebroken worden. [in eigen woorden herschrijven]
+
+**Vaststellingen tijdens het bouwen:**
+
+- Een vinkje in de tabel schrijft rechtstreeks naar het PowerShell-object van de rij (binding `TwoWay`). Omgekeerd ververst de tabel niet vanzelf, omdat een `PSCustomObject` geen wijzigingen meldt; na "Selecteer wat aandacht vraagt" wordt de tabel daarom opnieuw getekend.
+- Een bestaande test van de knop "Dashboard openen" vond een fout bij het toevoegen van het tabblad Netwerkscan: `@($null)` heeft in PowerShell één element, zodat het venster dacht dat er al een scan was en niet opnieuw scande. [in eigen woorden herschrijven]
+
+**Test:** [aanvullen: wat je zag in het labo bij stap 1 en 3]. Selectief vernieuwen vanuit het venster werkte in het labo (stap 2).
+
+**Logboek:** [aanvullen: titel van het stuk in het leerlogboek].
 
 ---
 

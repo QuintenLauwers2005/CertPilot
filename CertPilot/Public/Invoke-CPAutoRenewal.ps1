@@ -18,7 +18,10 @@ function Invoke-CPAutoRenewal {
              Een mislukt dashboard of een mislukte melding stopt de vernieuwing nooit.
 
         Mislukt een certificaat, dan gaan de andere door, en is Success $false. Een
-        fout bij het account of de configuratie stopt alles, voor er iets verandert.
+        server die de inventaris niet kan bereiken, maakt Success ook $false: de
+        uitvoering ziet dan niet alle certificaten, en mag niet "niets te vernieuwen"
+        melden. De andere servers gaan wel door. Een fout bij het account of de
+        configuratie stopt alles, voor er iets verandert.
 
     .PARAMETER AccountFile
         Een bestand met het account, gemaakt met Get-Credential | Export-Clixml. Het
@@ -92,8 +95,13 @@ function Invoke-CPAutoRenewal {
             throw ('{0} bevat geen account (PSCredential).' -f $AccountFile)
         }
 
-        # 2. Inventaris en status.
-        $inventory = @(Get-CPCertificateInventory -Credential $credential @configurationParameters | Test-CPCertificateExpiry @configurationParameters)
+        # 2. Inventaris en status. Een onbereikbare server is geen fout die alles
+        # stopt, maar een waarschuwing van Get-CPRemoteCertificateData; die wordt
+        # hier opgevangen, zodat ze in de samenvatting en de melding komt.
+        $inventoryWarnings = $null
+        $inventory = @(Get-CPCertificateInventory -Credential $credential @configurationParameters -WarningVariable inventoryWarnings |
+                Test-CPCertificateExpiry @configurationParameters)
+        $unreachable = @(Get-CPUnreachableServer -Warning $inventoryWarnings)
         $todo = @($inventory | Where-Object { $_.Status -in $Status })
 
         # 3. Vernieuwen en installeren.
@@ -130,6 +138,7 @@ function Invoke-CPAutoRenewal {
     $installedCount = @($installed | Where-Object { $_.Result -eq 'Geinstalleerd' }).Count
     $failedCount = @($requested | Where-Object { $_.Result -eq 'Mislukt' }).Count + @($installed | Where-Object { $_.Result -eq 'Mislukt' }).Count
     $wasSimulated = $todo.Count -gt 0 -and $requested.Count -eq 0
+    $unreachableNames = [string[]]@($unreachable | ForEach-Object { $_.ComputerName })
 
     $result = [PSCustomObject]@{
         PSTypeName   = 'CertPilot.AutoRenewalResult'
@@ -139,16 +148,18 @@ function Invoke-CPAutoRenewal {
         ToRenew      = $todo.Count
         Installed    = $installedCount
         Failed       = $failedCount
+        Unreachable  = $unreachableNames
         Simulated    = $wasSimulated
         Report       = $(if ($report) { $report.FullName })
-        Success      = $failedCount -eq 0
+        Success      = $failedCount -eq 0 -and $unreachableNames.Count -eq 0
         Dashboard    = $null
         Notified     = $null
     }
 
     $level = if ($result.Success) { 'Info' } else { 'Warning' }
-    Write-CPLog -Level $level -Message ('Automatische vernieuwing klaar: {0} certificaten, {1} te vernieuwen, {2} geinstalleerd, {3} mislukt{4}' -f `
-            $result.Certificates, $result.ToRenew, $result.Installed, $result.Failed, $(if ($wasSimulated) { ' (gesimuleerd)' }))
+    $unreachableText = if ($unreachableNames.Count -gt 0) { ', {0} server(s) niet bereikbaar: {1}' -f $unreachableNames.Count, ($unreachableNames -join ', ') }
+    Write-CPLog -Level $level -Message ('Automatische vernieuwing klaar: {0} certificaten, {1} te vernieuwen, {2} geinstalleerd, {3} mislukt{4}{5}' -f `
+            $result.Certificates, $result.ToRenew, $result.Installed, $result.Failed, $unreachableText, $(if ($wasSimulated) { ' (gesimuleerd)' }))
 
     # 6. Het dashboard, na de samenvatting in het log, zodat deze uitvoering erin
     # staat. Een fout hier maakt de vernieuwing niet mislukt: ze wordt gelogd.
@@ -178,14 +189,21 @@ function Invoke-CPAutoRenewal {
     if ($notification -and -not $WhatIfPreference) {
         $send = switch ($notification.When) {
             'Always' { $true }
-            'OnChange' { ($result.Installed + $result.Failed) -gt 0 }
-            'OnFailure' { $result.Failed -gt 0 }
+            'OnChange' { ($result.Installed + $result.Failed + $unreachableNames.Count) -gt 0 }
+            'OnFailure' { ($result.Failed + $unreachableNames.Count) -gt 0 }
         }
         if ($send) {
-            $failures = @($requested + $installed | Where-Object { $_.Result -eq 'Mislukt' } |
-                    ForEach-Object { '{0} op {1}: {2}' -f $_.Subject, $_.ComputerName, $_.Message })
+            $failures = @(
+                $unreachable | ForEach-Object { 'Server {0} niet bereikbaar: {1}' -f $_.ComputerName, $_.Reason }
+                $requested + $installed | Where-Object { $_.Result -eq 'Mislukt' } |
+                    ForEach-Object { '{0} op {1}: {2}' -f $_.Subject, $_.ComputerName, $_.Message }
+            )
             if ($result.Failed -gt 0) {
                 $title = 'CertPilot: {0} certificaat/certificaten mislukt' -f $result.Failed
+                $style = 'Attention'
+            }
+            elseif ($unreachableNames.Count -gt 0) {
+                $title = 'CertPilot: {0} server(s) niet bereikbaar' -f $unreachableNames.Count
                 $style = 'Attention'
             }
             elseif ($result.Installed -gt 0) {
@@ -202,6 +220,9 @@ function Invoke-CPAutoRenewal {
                 'Te vernieuwen' = $result.ToRenew
                 'Geinstalleerd' = $result.Installed
                 'Mislukt'       = $result.Failed
+            }
+            if ($unreachableNames.Count -gt 0) {
+                $facts['Niet bereikbaar'] = $unreachableNames -join ', '
             }
             $footer = if ($result.Dashboard) { 'Dashboard: ' + $result.Dashboard } elseif ($result.Report) { 'Rapport: ' + $result.Report } else { $null }
             $result.Notified = Send-CPTeamsNotification -WebhookFile $notification.TeamsWebhookFile -Title $title -Style $style `

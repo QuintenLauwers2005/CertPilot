@@ -9,6 +9,9 @@
 # De toestand van het venster staat in $script:CPGui. De event handlers lopen pas als
 # Initialize-CPGui al klaar is, en vinden daar de controls, de inventaris en de lopende taak.
 #
+# Het tabblad Netwerkscan doet wat keuze 5 van het menu doet, met het blok Discovery.
+# Een scan wordt bewaard: Dashboard openen gebruikt hem, in plaats van opnieuw te scannen.
+#
 # Vernieuwen gebeurt zoals keuze 3 van het menu: eerst een bevestiging, dan aanvragen
 # (Invoke-CPCertificateRenewal) en installeren (Install-CPCertificate), en daarna een
 # nieuwe inventaris. Zolang een vernieuwing loopt, kan het venster niet sluiten.
@@ -23,6 +26,7 @@ $script:CPGuiControlNames = @(
     'SearchBox', 'ReloadButton', 'DashboardButton', 'WarningPanel', 'WarningText', 'InventoryGrid',
     'ResultPanel', 'ResultTitle', 'ResultText', 'ResultCloseButton',
     'SelectAttentionButton', 'ClearSelectionButton', 'RenewButton',
+    'ScanTab', 'ScanSourceText', 'ScanButton', 'ScanSummaryText', 'ScanGrid',
     'LogPathText', 'LogBox', 'LogReloadButton'
 )
 
@@ -252,6 +256,8 @@ function Initialize-CPGui {
         Rows              = $rows
         View              = $view
         Items             = @()
+        ScanRows          = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+        Scan              = $null
         Configuration     = $Configuration
         Credential        = $Credential
         ConfigurationPath = $ConfigurationPath
@@ -260,6 +266,9 @@ function Initialize-CPGui {
     }
 
     $controls.SubtitleText.Text = 'Servers: {0}' -f (@($Configuration.Servers) -join ', ')
+    $controls.ScanGrid.ItemsSource = $script:CPGui.ScanRows
+    $controls.ScanSourceText.Text = Get-CPGuiDiscoveryText -Discovery $Configuration.Discovery
+    $controls.ScanButton.Add_Click({ Invoke-CPGuiScan })
     $controls.ReloadButton.Add_Click({ Invoke-CPGuiInventory })
     $controls.DashboardButton.Add_Click({ Invoke-CPGuiDashboard })
     $controls.SearchBox.Add_TextChanged({ $script:CPGui.View.Refresh() })
@@ -334,6 +343,7 @@ function Show-CPGuiStatus {
     $controls.SelectAttentionButton.IsEnabled = (-not $Busy) -and $hasItems
     $controls.ClearSelectionButton.IsEnabled = (-not $Busy) -and $selected -gt 0
     $controls.RenewButton.IsEnabled = (-not $Busy) -and $selected -gt 0
+    $controls.ScanButton.IsEnabled = (-not $Busy) -and [bool]$script:CPGui.Configuration.Discovery
     $controls.RenewButton.Content = if ($selected -gt 0) { 'Geselecteerde vernieuwen ({0})' -f $selected } else { 'Geselecteerde vernieuwen' }
     if ($PSBoundParameters.ContainsKey('Message')) {
         $controls.StatusText.Text = $Message
@@ -566,8 +576,9 @@ function Invoke-CPGuiDashboard {
     .SYNOPSIS
         Werkt het dashboard bij met de getoonde inventaris, en opent het.
     .DESCRIPTION
-        Met een blok Discovery in de configuratie scant het eerst het netwerk, zoals
-        keuze 6 van het menu. Dat gebeurt op de achtergrond.
+        Met een blok Discovery in de configuratie komt ook een netwerkscan in het
+        dashboard, zoals bij keuze 6 van het menu: de scan van het tabblad Netwerkscan
+        als die er is, anders een nieuwe. Dat gebeurt op de achtergrond.
     #>
     [CmdletBinding()]
     [OutputType([void])]
@@ -576,17 +587,21 @@ function Invoke-CPGuiDashboard {
     if ($script:CPGui.Busy -or @($script:CPGui.Items).Count -eq 0) {
         return
     }
-    $scan = [bool]$script:CPGui.Configuration.Discovery
+    $scanned = @($script:CPGui.Scan | Where-Object { $null -ne $_ })
+    $scan = [bool]$script:CPGui.Configuration.Discovery -and $scanned.Count -eq 0
     $message = if ($scan) { 'Netwerk scannen en dashboard bijwerken ...' } else { 'Dashboard bijwerken ...' }
     Show-CPGuiStatus -Busy $true -Message $message
     Invoke-CPGuiJob -ScriptBlock {
-        param([object[]]$Items, [System.Management.Automation.PSCredential]$Credential, [string]$ConfigurationPath, [bool]$Scan)
+        param([object[]]$Items, [System.Management.Automation.PSCredential]$Credential, [string]$ConfigurationPath, [bool]$Scan, [object[]]$Scanned)
         $configurationParameters = @{}
         if ($ConfigurationPath) {
             $configurationParameters.ConfigurationPath = $ConfigurationPath
         }
         $dashboardParameters = @{}
-        if ($Scan) {
+        if ($Scanned) {
+            $dashboardParameters.Scan = $Scanned
+        }
+        elseif ($Scan) {
             $dashboardParameters.Scan = @(Find-CPTlsEndpoint -Credential $Credential @configurationParameters)
         }
         $Items | Export-CPDashboard @configurationParameters @dashboardParameters | Select-Object -Last 1
@@ -595,6 +610,7 @@ function Invoke-CPGuiDashboard {
         Credential        = $script:CPGui.Credential
         ConfigurationPath = $script:CPGui.ConfigurationPath
         Scan              = $scan
+        Scanned           = $scanned
     } -OnComplete {
         param($result, $messages)
         $file = @($result | Where-Object { $_ }) | Select-Object -Last 1
@@ -868,5 +884,175 @@ function Invoke-CPGuiRenewal {
         # De inventaris klopt niet meer: meteen een nieuwe ophalen.
         Show-CPGuiStatus -Busy $false
         Invoke-CPGuiInventory
+    }
+}
+
+function Get-CPGuiDiscoveryText {
+    <#
+    .SYNOPSIS
+        Beschrijft in een zin wat de netwerkscan doorzoekt, voor het tabblad Netwerkscan.
+    .PARAMETER Discovery
+        Het blok Discovery uit Import-CPConfiguration, of niets.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowNull()]
+        [object]$Discovery
+    )
+
+    if (-not $Discovery) {
+        return 'Er is geen blok Discovery in de configuratie. Zet er een in om het netwerk te scannen (zie CertPilot.example.psd1).'
+    }
+    $sources = @()
+    if ($Discovery.ZoneName) {
+        $sources += 'DNS-zone {0} via {1}' -f $Discovery.ZoneName, $Discovery.DnsServer
+    }
+    if (@($Discovery.Subnet).Count -gt 0) {
+        $sources += 'subnet {0}' -f (@($Discovery.Subnet) -join ', ')
+    }
+    $ports = @($Discovery.Port)
+    if ($ports.Count -eq 0) {
+        $ports = @(443)
+    }
+    $portText = if ($ports.Count -eq 1) { 'poort {0}' -f $ports[0] } else { 'poorten {0}' -f ($ports -join ', ') }
+    'Bron: {0}, {1}.' -f ($sources -join ' en '), $portText
+}
+
+function ConvertTo-CPGuiScanRow {
+    <#
+    .SYNOPSIS
+        Zet een eindpunt van Find-CPTlsEndpoint om naar een rij voor de tabel van de netwerkscan.
+    .DESCRIPTION
+        Remark vat samen wat aandacht vraagt: een server die niet in Servers staat,
+        een self-signed certificaat, of een probleem met de verbinding.
+    .PARAMETER InputObject
+        Een eindpunt van Find-CPTlsEndpoint.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)]
+        [AllowNull()]
+        [object]$InputObject
+    )
+
+    process {
+        if ($null -eq $InputObject) {
+            return
+        }
+        $dnsNames = @($InputObject.DnsNames | Where-Object { $_ })
+        $name = if ($dnsNames.Count -gt 0) { $dnsNames -join ', ' }
+        elseif ([string]$InputObject.Subject -match 'CN=([^,]+)') { $Matches[1].Trim() }
+        else { [string]$InputObject.Subject }
+
+        $remarks = @()
+        if ($InputObject.InConfiguration -eq $false) {
+            $remarks += 'niet in Servers'
+        }
+        if ($InputObject.SelfSigned -eq $true) {
+            $remarks += 'self-signed'
+        }
+        if ($InputObject.Problem) {
+            $remarks += [string]$InputObject.Problem
+        }
+
+        $order = switch ([string]$InputObject.Status) {
+            'Vervallen' { 0 }
+            'Kritiek' { 1 }
+            'Waarschuwing' { 2 }
+            'OK' { 3 }
+            default { 4 }
+        }
+
+        [PSCustomObject]@{
+            PSTypeName    = 'CertPilot.GuiScanRow'
+            Status        = [string]$InputObject.Status
+            StatusOrder   = $order
+            ComputerName  = [string]$InputObject.ComputerName
+            Address       = [string]$InputObject.Address
+            Port          = $InputObject.Port
+            Name          = $name
+            DaysRemaining = $InputObject.DaysRemaining
+            Issuer        = if ($InputObject.Issuer) { Get-CPIssuerName -Issuer $InputObject.Issuer -Subject $InputObject.Subject } else { '' }
+            Thumbprint    = [string]$InputObject.Thumbprint
+            Remark        = $remarks -join '; '
+            Item          = $InputObject
+        }
+    }
+}
+
+function Show-CPGuiScan {
+    <#
+    .SYNOPSIS
+        Vult de tabel van de netwerkscan, met een samenvatting erboven, en bewaart de scan voor het dashboard.
+    .PARAMETER InputObject
+        De eindpunten van Find-CPTlsEndpoint.
+    .PARAMETER Message
+        Waarschuwingen en fouten van de taak.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$InputObject = @(),
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [string[]]$Message = @()
+    )
+
+    $endpoints = @($InputObject | Where-Object { $null -ne $_ })
+    $script:CPGui.Scan = $endpoints
+    $script:CPGui.ScanRows.Clear()
+    foreach ($row in @($endpoints | ConvertTo-CPGuiScanRow | Sort-Object -Property StatusOrder, DaysRemaining, ComputerName)) {
+        $script:CPGui.ScanRows.Add($row)
+    }
+
+    $summary = if ($endpoints.Count -eq 0) {
+        'Geen certificaten gevonden.'
+    }
+    else {
+        '{0} certificaat/certificaten gevonden: {1} op een server die niet in Servers staat, {2} self-signed. Gescand om {3}.' -f
+        $endpoints.Count,
+        @($endpoints | Where-Object { $_.InConfiguration -eq $false }).Count,
+        @($endpoints | Where-Object { $_.SelfSigned -eq $true }).Count,
+        (Get-Date -Format 'HH:mm')
+    }
+    $warnings = @($Message | Where-Object { $_ } | Select-Object -Unique)
+    if ($warnings.Count -gt 0) {
+        $summary = '{0}{1}{2}' -f $summary, [Environment]::NewLine, ($warnings -join [Environment]::NewLine)
+    }
+    $script:CPGui.Controls.ScanSummaryText.Text = $summary
+    Show-CPGuiStatus -Busy $false -Message ('Netwerkscan klaar: {0} certificaat/certificaten.' -f $endpoints.Count)
+}
+
+function Invoke-CPGuiScan {
+    <#
+    .SYNOPSIS
+        Scant op de achtergrond het netwerk met het blok Discovery, en toont het resultaat.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    if ($script:CPGui.Busy -or -not $script:CPGui.Configuration.Discovery) {
+        return
+    }
+    Show-CPGuiStatus -Busy $true -Message 'Netwerk scannen ...'
+    Invoke-CPGuiJob -ScriptBlock {
+        param([System.Management.Automation.PSCredential]$Credential, [string]$ConfigurationPath)
+        $configurationParameters = @{}
+        if ($ConfigurationPath) {
+            $configurationParameters.ConfigurationPath = $ConfigurationPath
+        }
+        Find-CPTlsEndpoint -Credential $Credential @configurationParameters
+    } -Parameters @{
+        Credential        = $script:CPGui.Credential
+        ConfigurationPath = $script:CPGui.ConfigurationPath
+    } -OnComplete {
+        param($result, $messages)
+        Show-CPGuiScan -InputObject $result -Message $messages
     }
 }
