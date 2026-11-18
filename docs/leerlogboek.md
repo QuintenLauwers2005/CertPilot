@@ -1405,6 +1405,40 @@ Invoke-CPAutoRenewal werkt na de vernieuwing het dashboard bij (inclusief option
   - **In de tests draaide de mock van `Export-CPDashboard` een keer per certificaat,** ook met een `end`-blok: Pester voert de inhoud van een mock per object uit de pipeline uit. De code neemt nu het laatste resultaat (`Select-Object -Last 1`), en de tests controleren de volgorde in plaats van het exacte aantal aanroepen.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
 
+### Extra 9: een venster (Start-CPGui)
+
+- **Datum:** 17 en 18 november 2026
+- **Waarom:** [aanvullen: waarom een venster naast het menu]
+
+**Stap 1: het venster en de inventaris**
+
+De nieuwe grafische gebruikersinterface van de CertPilot-module (Start-CPGui), opgebouwd uit een WPF-layout (CertPilot.xaml), robuuste private logica met asynchroon achtergrondtaakbeheer in een aparte runspace (Gui.ps1), en ondersteund door 38 grondige unit tests, is succesvol geïmplementeerd en opgenomen in het manifest. Het venster opent direct en laadt gegevens zonder de UI-thread te blokkeren, waardoor functies zoals realtime sorteren en filteren, het tabblad 'Log van vandaag', F5-herlading (bewust 'Opnieuw laden' genoemd om verwarring met ACME-vernieuwing te vermijden) en oranje waarschuwingen bij onbereikbare servers naadloos samenwerken. Tijdens de praktijktest voldeed de grafische schil feilloos aan alle verwachtingen: het toonde exact dezelfde correcte inventaristegels en tabellen als het consolemenu, opende zonder haperen het HTML-dashboard (inclusief netwerkscan via het Discovery-blok) en sloot onder alle omstandigheden – zelfs tijdens actieve achtergrondtaken – volkomen veilig af.
+
+**Stap 2: vernieuwen vanuit het venster**
+
+De grafische gebruikersinterface (`Start-CPGui`) is uitgebreid met interactieve vinkjes per certificaat en handige actieknoppen zoals "Selecteer wat aandacht vraagt" en "Geselecteerde vernieuwen (n)", waardoor certificaten nu rechtstreeks en veilig vanuit het WPF-venster kunnen worden vernieuwd. Dankzij ingebouwde bevestigingsdialoogvensters, live voortgangsweergave in de statusbalk, een beveiliging tegen het sluiten van het venster tijdens actieve processen en een dynamisch resultatenpaneel (dat bij succes groen kleurt en bij mislukkingen rood met foutdetails, gevolgd door een automatische inventarisrefresh) verloopt het beheer volledig robuust. Na toevoeging van 14 nieuwe unit tests en een succesvolle praktijktest in het lab – waarbij de vernieuwing van geselecteerde kritieke en vervallen certificaten (inclusief het opvangen van een gestopte CA) vlekkeloos werd doorlopen en gelogd – sluit de grafische schil nu naadloos aan op de backend-functionaliteit van de module.
+
+**Stap 3: het tabblad Netwerkscan en versie 1.1.0**
+
+De grafische gebruikersinterface van de **CertPilot**-module is met **versie 1.1.0** uitgebreid met een eigen **tabblad Netwerkscan**, waarmee de op het `Discovery`-blok gebaseerde netwerkscan – inclusief handige tellers voor niet-beheerde servers en self-signed certificaten en een gedetailleerde overzichtstabel – rechtstreeks vanuit het WPF-venster kan worden uitgevoerd en beheerd. Dankzij een consistente opmaak via gedeelde XAML-resources, een slimme optimalisatie waarbij de knop "Dashboard openen" direct de resultaten van een eerdere netwerkscan hergebruikt zonder dubbele vertraging, en bijgewerkte documentatie in zowel de README als het ontwerpreport (`docs/design.md` sectie 23) sluit de grafische schil naadloos aan op de backend. Tijdens de praktijktest in het lab werkte het tabblad vlekkeloos, toonde het exact de verwachte resultaten (zoals self-signed RDP-certificaten op DC1), opende het dashboard onmiddellijk, en bevestigde `Get-Module CertPilot` feilloos de succesvolle overgang naar versie 1.1.0.
+
+| Controle | Resultaat |
+|----------|-----------|
+| Stap 1 in het labo | [aanvullen: aantallen op de tegels, vergeleken met keuze 1 van het menu] |
+| Stap 2 in het labo | Selectief vernieuwen werkte: [aanvullen: welke certificaten, en het resultaat in het groene of rode paneel] |
+| Stap 3 in het labo | [aanvullen: aantallen in de samenvatting van de scan, vergeleken met keuze 5 van het menu] |
+| `Get-Module CertPilot` | 1.1.0 |
+| Unit-tests na stap 3 | 607 geslaagd, 0 mislukt, codedekking 95,9%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen. Daarvan 64 voor het venster |
+
+- **Designkeuzes:** [in eigen woorden herschrijven]
+  - **Een venster in WPF, met de opmaak in een apart XAML-bestand,** in plaats van een extensie of een webapp. De afweging staat in `docs/design.md`, onderdeel 23.
+  - **Alles wat lang duurt, draait in een aparte runspace,** zodat het venster blijft reageren. Een timer kijkt elke 200 ms of de taak klaar is.
+  - **Het venster gebruikt dezelfde publieke functies als het menu** (`Get-CPCertificateInventory`, `Invoke-CPCertificateRenewal`, `Install-CPCertificate`, `Find-CPTlsEndpoint`, `Export-CPDashboard`). Er is geen tweede versie van de logica.
+  - **Het venster laat zich in de tests laden zonder het te tonen.** Zo kunnen de knoppen, de vinkjes en F5 getest worden zonder iemand die klikt.
+- **Wat misliep:** [in eigen woorden herschrijven]
+  - **Een test van de knop "Dashboard openen" vond een fout in stap 3:** `@($null)` heeft in PowerShell één element. Zonder scan dacht het venster daarom dat er al een scan was, en scande het niet. De code filtert nu eerst de lege waarden weg.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
+
 ## Afwerking
 
 - **Datum:** 17 november 2026

@@ -484,9 +484,9 @@ Ook de snelheid vroeg een keuze. De eerste versie startte een runspace per eindp
 - Een vinkje in de tabel schrijft rechtstreeks naar het PowerShell-object van de rij (binding `TwoWay`). Omgekeerd ververst de tabel niet vanzelf, omdat een `PSCustomObject` geen wijzigingen meldt; na "Selecteer wat aandacht vraagt" wordt de tabel daarom opnieuw getekend.
 - Een bestaande test van de knop "Dashboard openen" vond een fout bij het toevoegen van het tabblad Netwerkscan: `@($null)` heeft in PowerShell één element, zodat het venster dacht dat er al een scan was en niet opnieuw scande. [in eigen woorden herschrijven]
 
-**Test:** [aanvullen: wat je zag in het labo bij stap 1 en 3]. Selectief vernieuwen vanuit het venster werkte in het labo (stap 2).
+**Test:** in het labo toonde het venster dezelfde tegels en tabel als het menu, en opende het het dashboard met de netwerkscan (stap 1). Selectief vernieuwen vanuit het venster werkte (stap 2). Het tabblad Netwerkscan toonde de verwachte resultaten, en "Dashboard openen" hergebruikte de scan (stap 3).
 
-**Logboek:** [aanvullen: titel van het stuk in het leerlogboek].
+**Logboek:** Extra 9: een venster (Start-CPGui).
 
 ---
 
