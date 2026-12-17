@@ -410,6 +410,40 @@
                                             </DockPanel>
                                         </StackPanel>
                                     </Border>
+
+                                    <Border Style="{StaticResource Card}">
+                                        <StackPanel>
+                                            <TextBlock Text="Meldingen in Teams" Style="{StaticResource CardTitle}"/>
+                                            <TextBlock Style="{StaticResource Hint}"
+                                                       Text="De geplande taak stuurt na elke uitvoering een kaart naar een Teams-kanaal. In Teams: klik bij het kanaal op ... &gt; Workflows, kies de sjabloon &quot;Send webhook alerts to a channel&quot;, en kopieer het adres dat de workflow geeft."/>
+                                            <TextBlock x:Name="NotificationStatusText" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="110"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="6"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Text="Webhook-adres" VerticalAlignment="Center"/>
+                                                <PasswordBox x:Name="NotificationUrlBox" Grid.Column="1" Padding="6,4" BorderBrush="#BCCCDC"
+                                                             ToolTip="Wie dit adres kent, kan in het kanaal posten. Het wordt bewaard in een bestand buiten de repository."/>
+                                                <TextBlock Grid.Row="2" Text="Wanneer" VerticalAlignment="Center"/>
+                                                <ComboBox x:Name="NotificationWhenBox" Grid.Row="2" Grid.Column="1" Padding="6,4">
+                                                    <ComboBoxItem Tag="OnChange" Content="Als er iets vernieuwd werd of misliep"/>
+                                                    <ComboBoxItem Tag="OnFailure" Content="Alleen als er iets misliep"/>
+                                                    <ComboBoxItem Tag="Always" Content="Na elke uitvoering"/>
+                                                </ComboBox>
+                                            </Grid>
+                                            <DockPanel LastChildFill="False">
+                                                <Button x:Name="NotificationTestButton" DockPanel.Dock="Left" Margin="0" Content="Testmelding sturen" Style="{StaticResource SecondaryButton}"/>
+                                                <Button x:Name="NotificationOffButton" DockPanel.Dock="Left" Content="Uitzetten" Style="{StaticResource SecondaryButton}"/>
+                                                <Button x:Name="NotificationSaveButton" DockPanel.Dock="Right" Content="Opslaan en aanzetten"/>
+                                            </DockPanel>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2">

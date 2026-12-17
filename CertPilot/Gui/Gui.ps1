@@ -38,8 +38,12 @@ $script:CPGuiControlNames = @(
     'ServerBox', 'AddServerButton', 'ServerList', 'LocalhostButton', 'RemoveServerButton', 'TestConnectionButton', 'ConnectionGrid',
     'AccountText', 'AccountUserBox', 'AccountPasswordBox', 'AccountWindowsButton', 'AccountUseButton',
     'CriticalDaysBox', 'WarningDaysBox', 'LogPathBox', 'ReportPathBox',
-    'TaskStatusText', 'TaskTimeBox', 'TaskWarningCheck', 'TaskRemoveButton', 'TaskRegisterButton'
+    'TaskStatusText', 'TaskTimeBox', 'TaskWarningCheck', 'TaskRemoveButton', 'TaskRegisterButton',
+    'NotificationStatusText', 'NotificationUrlBox', 'NotificationWhenBox', 'NotificationTestButton', 'NotificationOffButton', 'NotificationSaveButton'
 )
+
+# Waar het venster het webhook-adres bewaart als er nog geen bestand is: buiten de repository.
+$script:CPGuiWebhookFile = '%LOCALAPPDATA%\CertPilot\teams-webhook.txt'
 
 # De geplande taak die het venster beheert: de standaard van Register-CPScheduledTask.
 $script:CPGuiTaskName = 'CertPilot vernieuwing'
@@ -330,6 +334,9 @@ function Initialize-CPGui {
     $controls.AccountWindowsButton.Add_Click({ Use-CPGuiAccount -Windows })
     $controls.TaskRegisterButton.Add_Click({ Invoke-CPGuiTaskRegistration })
     $controls.TaskRemoveButton.Add_Click({ Invoke-CPGuiTaskRegistration -Remove })
+    $controls.NotificationSaveButton.Add_Click({ Invoke-CPGuiNotificationSave })
+    $controls.NotificationOffButton.Add_Click({ Invoke-CPGuiNotificationSave -Off })
+    $controls.NotificationTestButton.Add_Click({ Invoke-CPGuiNotificationTest })
     $controls.ReloadButton.Add_Click({ Invoke-CPGuiInventory })
     $controls.DashboardButton.Add_Click({ Invoke-CPGuiDashboard })
     $controls.SearchBox.Add_TextChanged({ $script:CPGui.View.Refresh() })
@@ -424,6 +431,10 @@ function Show-CPGuiStatus {
     $controls.SaveSettingsButton.IsEnabled = -not $Busy
     $controls.TaskRegisterButton.IsEnabled = -not $Busy
     $controls.TaskRemoveButton.IsEnabled = (-not $Busy) -and $script:CPGui.TaskExists
+    $hasNotification = [bool]($script:CPGui.Configuration.PSObject.Properties['Notification'] -and $script:CPGui.Configuration.Notification)
+    $controls.NotificationSaveButton.IsEnabled = -not $Busy
+    $controls.NotificationTestButton.IsEnabled = -not $Busy
+    $controls.NotificationOffButton.IsEnabled = (-not $Busy) -and $hasNotification
     $controls.SelectAttentionButton.IsEnabled = (-not $Busy) -and $hasItems
     $controls.ClearSelectionButton.IsEnabled = (-not $Busy) -and $selected -gt 0
     $controls.RenewButton.IsEnabled = (-not $Busy) -and $selected -gt 0
@@ -1241,11 +1252,12 @@ function Show-CPGuiSettingForm {
         'Opslaan maakt het configuratiebestand {0}.' -f $script:CPGui.ConfigurationFile
     }
     else {
-        'Configuratiebestand: {0}. Andere instellingen (CA, netwerkscan, Teams) staan in dat bestand, met uitleg in CertPilot.example.psd1.' -f $script:CPGui.ConfigurationFile
+        'Configuratiebestand: {0}. Andere instellingen (CA, netwerkscan) staan in dat bestand, met uitleg in CertPilot.example.psd1.' -f $script:CPGui.ConfigurationFile
     }
     $controls.WelcomePanel.Visibility = if ($script:CPGui.FirstRun) { 'Visible' } else { 'Collapsed' }
     $controls.SettingsErrorText.Visibility = 'Collapsed'
     Show-CPGuiAccount
+    Show-CPGuiNotification
 }
 
 function Show-CPGuiAccount {
@@ -1765,4 +1777,205 @@ function Invoke-CPGuiTaskRegistration {
         Show-CPGuiStatus -Busy $false -Message ('De taak werd niet gemaakt: {0}' -f $_.Exception.Message)
     }
     Show-CPGuiTaskStatus
+}
+
+function Get-CPGuiNotificationWhen {
+    <#
+    .SYNOPSIS
+        Geeft de keuze van het venster (Always, OnChange, OnFailure) in gewone taal.
+    .PARAMETER When
+        De waarde uit de configuratie.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowEmptyString()]
+        [string]$When
+    )
+
+    switch ($When) {
+        'Always' { 'na elke uitvoering' }
+        'OnFailure' { 'alleen als er iets misliep' }
+        default { 'als er iets vernieuwd werd of misliep' }
+    }
+}
+
+function Show-CPGuiNotification {
+    <#
+    .SYNOPSIS
+        Toont op het tabblad Instellingen of de meldingen in Teams aan staan, en wanneer.
+    .DESCRIPTION
+        Het webhook-adres zelf wordt nooit getoond: het veld blijft leeg. Een nieuw
+        adres invullen vervangt het bewaarde.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    $controls = $script:CPGui.Controls
+    $configuration = $script:CPGui.Configuration
+    $notification = if ($configuration.PSObject.Properties['Notification']) { $configuration.Notification } else { $null }
+    $when = if ($notification -and $notification.When) { [string]$notification.When } else { 'OnChange' }
+    foreach ($item in $controls.NotificationWhenBox.Items) {
+        if ($item.Tag -eq $when) {
+            $controls.NotificationWhenBox.SelectedItem = $item
+        }
+    }
+    $controls.NotificationUrlBox.Clear()
+    $controls.NotificationStatusText.Text = if ($notification) {
+        $text = 'Meldingen staan aan: {0}. Het adres staat in {1}; vul een nieuw adres in om het te vervangen.' -f
+        (Get-CPGuiNotificationWhen -When $when), $notification.TeamsWebhookFile
+        if (-not (Test-Path -LiteralPath $notification.TeamsWebhookFile -PathType Leaf)) {
+            $text += ' Let op: dat bestand bestaat niet; plak het adres opnieuw.'
+        }
+        $text
+    }
+    else {
+        'Meldingen staan uit.'
+    }
+}
+
+function Invoke-CPGuiNotificationSave {
+    <#
+    .SYNOPSIS
+        Zet de meldingen in Teams aan (met het ingevulde adres en de keuze Wanneer), of zet ze uit.
+    .DESCRIPTION
+        Het adres komt in een bestand buiten de repository: het bestaande bestand uit
+        de configuratie, anders %LOCALAPPDATA%\CertPilot\teams-webhook.txt. In de
+        configuratie komt alleen het pad, in het blok Notification. Het adres komt
+        nooit in het log of in een melding van het venster.
+    .PARAMETER Off
+        Het blok Notification uit de configuratie halen. Het bestand met het adres
+        blijft staan.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [switch]$Off
+    )
+
+    if ($script:CPGui.Busy) {
+        return
+    }
+    $controls = $script:CPGui.Controls
+    if ($script:CPGui.FirstRun) {
+        Show-CPGuiStatus -Busy $false -Message 'Sla eerst de servers op met Opslaan onderaan, en zet daarna de meldingen aan.'
+        return
+    }
+    $existing = if ($script:CPGui.Configuration.PSObject.Properties['Notification']) { $script:CPGui.Configuration.Notification } else { $null }
+
+    if ($Off) {
+        if (-not $existing) {
+            return
+        }
+        $answer = Show-CPGuiMessageBox -Icon Question -Buttons YesNo -Text ('Meldingen in Teams uitzetten? Het bestand met het adres ({0}) blijft staan; verwijder het als je het adres niet meer nodig hebt.' -f $existing.TeamsWebhookFile)
+        if ($answer -ne 'Yes') {
+            return
+        }
+        $value = @{ Notification = $null }
+        $done = 'Meldingen in Teams staan uit.'
+    }
+    else {
+        $url = $controls.NotificationUrlBox.Password.Trim()
+        if (-not $url -and -not $existing) {
+            Show-CPGuiStatus -Busy $false -Message 'Plak eerst het webhook-adres uit de workflow in Teams.'
+            return
+        }
+        if ($url -and $url -notmatch '^https://\S+$') {
+            Show-CPGuiStatus -Busy $false -Message 'Dat is geen webhook-adres: het moet met https:// beginnen, zonder spaties.'
+            return
+        }
+        $when = if ($controls.NotificationWhenBox.SelectedItem) { [string]$controls.NotificationWhenBox.SelectedItem.Tag } else { 'OnChange' }
+        $file = if ($existing) { $existing.TeamsWebhookFile } else { $script:CPGuiWebhookFile }
+        if ($url) {
+            try {
+                $path = [Environment]::ExpandEnvironmentVariables($file)
+                $directory = Split-Path -Path $path -Parent
+                if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+                    $null = New-Item -Path $directory -ItemType Directory -Force
+                }
+                Set-Content -LiteralPath $path -Value $url -NoNewline -Encoding utf8 -ErrorAction Stop
+            }
+            catch {
+                Show-CPGuiStatus -Busy $false -Message ('Het adres kon niet bewaard worden: {0}' -f $_.Exception.Message)
+                return
+            }
+        }
+        $value = @{ Notification = [ordered]@{ TeamsWebhookFile = $file; When = $when } }
+        $done = 'Meldingen in Teams staan aan: {0}.' -f (Get-CPGuiNotificationWhen -When $when)
+    }
+
+    try {
+        $configuration = Save-CPConfiguration -Path $script:CPGui.ConfigurationFile -Value $value -Confirm:$false
+    }
+    catch {
+        $controls.SettingsErrorText.Text = $_.Exception.Message
+        $controls.SettingsErrorText.Visibility = 'Visible'
+        Show-CPGuiStatus -Busy $false -Message 'Meldingen niet opgeslagen: kijk de rode melding na.'
+        return
+    }
+    $script:CPGui.Configuration = $configuration
+    $controls.SettingsErrorText.Visibility = 'Collapsed'
+    Show-CPGuiNotification
+    Show-CPGuiStatus -Busy $false -Message $done
+}
+
+function Invoke-CPGuiNotificationTest {
+    <#
+    .SYNOPSIS
+        Stuurt op de achtergrond een testmelding naar Teams: naar het ingevulde adres, anders naar het bewaarde.
+    .DESCRIPTION
+        Een ingevuld adres komt alleen even in een tijdelijk bestand, dat na de test
+        verwijderd wordt. Zo kun je een adres testen voor je het opslaat.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    if ($script:CPGui.Busy) {
+        return
+    }
+    $url = $script:CPGui.Controls.NotificationUrlBox.Password.Trim()
+    $existing = if ($script:CPGui.Configuration.PSObject.Properties['Notification']) { $script:CPGui.Configuration.Notification } else { $null }
+    if (-not $url -and -not $existing) {
+        Show-CPGuiStatus -Busy $false -Message 'Plak eerst het webhook-adres uit de workflow in Teams.'
+        return
+    }
+    Show-CPGuiStatus -Busy $true -Message 'Testmelding sturen ...'
+    Invoke-CPGuiJob -ScriptBlock {
+        param([string]$Url, [string]$WebhookFile)
+        # Send-CPTeamsNotification is privaat: het draait in de module zelf.
+        & (Get-Module -Name CertPilot) {
+            param([string]$Url, [string]$WebhookFile)
+            $temporary = $null
+            if ($Url) {
+                $temporary = [System.IO.Path]::GetTempFileName()
+                Set-Content -LiteralPath $temporary -Value $Url -NoNewline -Encoding utf8
+                $WebhookFile = $temporary
+            }
+            try {
+                Send-CPTeamsNotification -WebhookFile $WebhookFile -Title 'CertPilot: testmelding' -Style Good `
+                    -Fact ([ordered]@{ 'Verstuurd vanaf' = [Environment]::MachineName; 'Door' = [Environment]::UserName }) `
+                    -Footer 'Vanuit het venster van CertPilot. Werkt dit, dan komen de meldingen van de geplande taak hier ook.'
+            }
+            finally {
+                if ($temporary) {
+                    Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } $Url $WebhookFile
+    } -Parameters @{
+        Url         = $url
+        WebhookFile = $(if ($existing) { [string]$existing.TeamsWebhookFile } else { '' })
+    } -OnComplete {
+        param($result, $messages)
+        $sent = @($result | Where-Object { $_ -eq $true }).Count -gt 0
+        $message = if ($sent) {
+            'Testmelding verstuurd. Kijk in het Teams-kanaal; het kan een minuut duren.'
+        }
+        else {
+            'Testmelding niet verstuurd: {0}' -f (@($messages | Where-Object { $_ } | Select-Object -Unique) -join ' ')
+        }
+        Show-CPGuiStatus -Busy $false -Message $message
+    }
 }

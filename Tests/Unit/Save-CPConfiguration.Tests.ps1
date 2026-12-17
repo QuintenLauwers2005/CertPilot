@@ -66,6 +66,35 @@ Describe 'Set-CPConfigurationText' {
         $text | Should -BeExactly "@{`n    Extra = @{ LogPath = 'binnen' }`n    LogPath = 'nieuw'`n}"
     }
 
+    It 'schrijft een nieuw blok onderaan, uitgelijnd' {
+        $text = InModuleScope CertPilot {
+            Set-CPConfigurationText -Text "@{`r`n    Servers = @('a')`r`n}" -Value @{
+                Notification = [ordered]@{ TeamsWebhookFile = '%LOCALAPPDATA%\CertPilot\teams-webhook.txt'; When = 'OnChange' }
+            }
+        }
+        $text | Should -BeExactly ("@{`r`n    Servers = @('a')`r`n    Notification = @{`r`n        TeamsWebhookFile = '%LOCALAPPDATA%\CertPilot\teams-webhook.txt'`r`n" +
+            "        When             = 'OnChange'`r`n    }`r`n}")
+    }
+
+    It 'vervangt een bestaand blok' {
+        $text = InModuleScope CertPilot {
+            Set-CPConfigurationText -Text "@{`n    Notification = @{ TeamsWebhookFile = 'a.txt' }`n}" -Value @{ Notification = [ordered]@{ TeamsWebhookFile = 'b.txt'; When = 'Always' } }
+        }
+        $text | Should -BeExactly "@{`n    Notification = @{`n        TeamsWebhookFile = 'b.txt'`n        When             = 'Always'`n    }`n}"
+    }
+
+    It 'verwijdert een sleutel met zijn blok en zijn regel, met $null' {
+        $text = InModuleScope CertPilot {
+            Set-CPConfigurationText -Text "@{`r`n    Servers = @('a')`r`n`r`n    Notification = @{`r`n        TeamsWebhookFile = 'a.txt'`r`n    }`r`n}" -Value @{ Notification = $null }
+        }
+        $text | Should -BeExactly "@{`r`n    Servers = @('a')`r`n`r`n}"
+    }
+
+    It 'doet niets als een sleutel om te verwijderen er niet is' {
+        InModuleScope CertPilot { Set-CPConfigurationText -Text "@{`n    Servers = @('a')`n}" -Value @{ Notification = $null } } |
+            Should -BeExactly "@{`n    Servers = @('a')`n}"
+    }
+
     It 'meldt een bestand dat niet te lezen is' {
         { InModuleScope CertPilot { Set-CPConfigurationText -Text '@{ Servers = @(' -Value @{ CriticalDays = 7 } } } |
             Should -Throw -ExpectedMessage 'Het configuratiebestand kan niet gelezen worden:*'
@@ -135,6 +164,23 @@ Describe 'Save-CPConfiguration' {
             Save-CPConfiguration -Path $File -Value @{ CriticalDays = 5 } -WhatIf
         } | Should -BeNullOrEmpty
         Get-Content -LiteralPath $script:file -Raw | Should -BeExactly $before
+    }
+
+    It 'zet meldingen aan en weer uit, en laat de rest staan' {
+        $on = InModuleScope CertPilot -Parameters @{ File = $script:file } {
+            param($File)
+            Save-CPConfiguration -Path $File -Value @{ Notification = [ordered]@{ TeamsWebhookFile = '%LOCALAPPDATA%\CertPilot\teams-webhook.txt'; When = 'OnFailure' } } -Confirm:$false
+        }
+        $on.Notification.When | Should -Be 'OnFailure'
+        $on.Notification.TeamsWebhookFile | Should -Be ([Environment]::ExpandEnvironmentVariables('%LOCALAPPDATA%\CertPilot\teams-webhook.txt'))
+        $on.Acme.Challenge | Should -Be 'Http01'
+
+        $off = InModuleScope CertPilot -Parameters @{ File = $script:file } {
+            param($File)
+            Save-CPConfiguration -Path $File -Value @{ Notification = $null } -Confirm:$false
+        }
+        $off.Notification | Should -BeNullOrEmpty
+        Get-Content -LiteralPath $script:file -Raw | Should -BeExactly $script:sample
     }
 
     It 'weigert een sleutel die het niet beheert' {

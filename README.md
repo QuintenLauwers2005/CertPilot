@@ -84,7 +84,7 @@ Get-Command -Module CertPilot
 
 ## Configuratie
 
-**Met het venster** is er geen bestand met de hand nodig: `Start-CPGui` opent de eerste keer op het tabblad **Instellingen**, en **Opslaan** maakt `CertPilot.psd1` met de servers, de drempels en de mappen. Daar test je ook de verbinding met elke server. De blokken voor een CA, de netwerkscan en Teams voeg je daarna met de hand toe, met de uitleg uit het voorbeeld.
+**Met het venster** is er geen bestand met de hand nodig: `Start-CPGui` opent de eerste keer op het tabblad **Instellingen**, en **Opslaan** maakt `CertPilot.psd1` met de servers, de drempels en de mappen. Daar test je ook de verbinding met elke server. Meldingen in Teams zet je daar ook aan. De blokken voor een CA en de netwerkscan voeg je daarna met de hand toe, met de uitleg uit het voorbeeld.
 
 **Zonder venster:** kopieer het voorbeeld en pas het aan:
 
@@ -141,6 +141,7 @@ Een venster (WPF) met vier tabbladen:
   - **Verbinding testen:** per server de naam, WinRM (poort 5985), het aanmelden, de adminrechten en IIS, met in gewone taal wat er ontbreekt en wat je eraan doet;
   - de drempels en de mappen, en **Opslaan**. Alleen die waarden veranderen in het bestand; commentaar en de andere blokken blijven staan. Het venster controleert het resultaat voor het het bestand vervangt;
   - het **account** voor de servers. Zonder `-Credential` gebruikt het venster je eigen Windows-account;
+  - **Meldingen in Teams:** plak het webhookadres uit de workflow, kies wanneer (als er iets vernieuwd werd of misliep, alleen bij een fout, of altijd), en klik op "Testmelding sturen" en daarna op "Opslaan en aanzetten". Het adres komt in `%LOCALAPPDATA%\CertPilot\teams-webhook.txt`; de configuratie krijgt alleen het pad. Het venster toont het adres daarna nooit meer. "Uitzetten" haalt het blok `Notification` weg en laat het bestand staan;
   - de **geplande taak** aanmaken, bijwerken of verwijderen, met de toestand van de laatste uitvoering. Het account wordt daarvoor met `Export-Clixml` bewaard in `%LOCALAPPDATA%\CertPilot\account.xml`.
 - **Log van vandaag:** de laatste regels van het logbestand.
 

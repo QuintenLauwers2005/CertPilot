@@ -20,7 +20,9 @@ function Save-CPConfiguration {
         Het configuratiebestand.
     .PARAMETER Value
         De sleutels en hun nieuwe waarden: Servers (tekst of lijst), CriticalDays,
-        WarningDays (getallen), LogPath en ReportPath (tekst).
+        WarningDays (getallen), LogPath en ReportPath (tekst), en Notification (een
+        blok, als [ordered]@{ ... }). $null als waarde verwijdert de sleutel, met zijn
+        blok, uit het bestand.
     .OUTPUTS
         De configuratie zoals Import-CPConfiguration ze leest, na het opslaan.
     #>
@@ -35,7 +37,7 @@ function Save-CPConfiguration {
         [hashtable]$Value
     )
 
-    $allowed = 'Servers', 'CriticalDays', 'WarningDays', 'LogPath', 'ReportPath'
+    $allowed = 'Servers', 'CriticalDays', 'WarningDays', 'LogPath', 'ReportPath', 'Notification'
     foreach ($key in $Value.Keys) {
         if ($key -notin $allowed) {
             throw ('Save-CPConfiguration kan {0} niet schrijven. Alleen {1}.' -f $key, ($allowed -join ', '))
@@ -148,8 +150,29 @@ function Set-CPConfigurationText {
     $edits = [System.Collections.Generic.List[object]]::new()
     $missing = [System.Collections.Generic.List[string]]::new()
     foreach ($key in $Value.Keys) {
-        $literal = ConvertTo-CPConfigurationLiteral -InputObject $Value[$key]
         $pair = $hashtable.KeyValuePairs | Where-Object { $_.Item1.Extent.Text.Trim('''"') -eq $key } | Select-Object -First 1
+        if ($null -eq $Value[$key]) {
+            # Verwijderen: van het begin van de regel tot en met het einde van de regel.
+            if ($pair) {
+                $start = $pair.Item1.Extent.StartOffset
+                while ($start -gt 0 -and $Text[$start - 1] -in ' ', "`t") {
+                    $start--
+                }
+                $end = $pair.Item2.Extent.EndOffset
+                while ($end -lt $Text.Length -and $Text[$end] -in ' ', "`t", ';') {
+                    $end++
+                }
+                if ($end -lt $Text.Length -and $Text[$end] -eq "`r") {
+                    $end++
+                }
+                if ($end -lt $Text.Length -and $Text[$end] -eq "`n") {
+                    $end++
+                }
+                $edits.Add([PSCustomObject]@{ Start = $start; End = $end; Text = '' })
+            }
+            continue
+        }
+        $literal = ConvertTo-CPConfigurationLiteral -InputObject $Value[$key] -NewLine $newLine
         if ($pair) {
             $edits.Add([PSCustomObject]@{ Start = $pair.Item2.Extent.StartOffset; End = $pair.Item2.Extent.EndOffset; Text = $literal })
         }
@@ -173,9 +196,11 @@ function Set-CPConfigurationText {
 function ConvertTo-CPConfigurationLiteral {
     <#
     .SYNOPSIS
-        Schrijft een waarde zoals ze in een psd1-bestand hoort: tekst tussen enkele aanhalingstekens, een lijst als @(...).
+        Schrijft een waarde zoals ze in een psd1-bestand hoort: tekst tussen enkele aanhalingstekens, een lijst als @(...), een blok als @{ ... }.
     .PARAMETER InputObject
-        Een getal, een tekst of een lijst van teksten.
+        Een getal, een tekst, een lijst van teksten, of een blok met teksten en getallen.
+    .PARAMETER NewLine
+        Het regeleinde voor een blok, zoals in de rest van het bestand.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -183,11 +208,21 @@ function ConvertTo-CPConfigurationLiteral {
         [Parameter(Mandatory)]
         [AllowNull()]
         [AllowEmptyCollection()]
-        [object]$InputObject
+        [object]$InputObject,
+
+        [string]$NewLine = [Environment]::NewLine
     )
 
     if ($InputObject -is [int] -or $InputObject -is [long]) {
         return [string]$InputObject
+    }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        # Een blok in het buitenste blok: de sleutels acht spaties ver, op een lijn uitgelijnd.
+        $width = @($InputObject.Keys | ForEach-Object { ([string]$_).Length } | Measure-Object -Maximum).Maximum
+        $lines = foreach ($key in $InputObject.Keys) {
+            '        {0} = {1}' -f ([string]$key).PadRight($width), (ConvertTo-CPConfigurationLiteral -InputObject $InputObject[$key])
+        }
+        return '@{' + $NewLine + ($lines -join $NewLine) + $NewLine + '    }'
     }
     if ($InputObject -is [string]) {
         return "'{0}'" -f $InputObject.Replace("'", "''")

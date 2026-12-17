@@ -1210,3 +1210,194 @@ Describe 'Instellingen in het venster' -Skip:(-not $script:canShowWpf) {
         }
     }
 }
+
+Describe 'Meldingen in het venster' -Skip:(-not $script:canShowWpf) {
+    BeforeEach {
+        Mock Write-CPLog -ModuleName CertPilot { }
+        Mock Show-CPGuiMessageBox -ModuleName CertPilot { $script:messageText = $Text; $script:answer }
+        Mock Invoke-CPGuiJob -ModuleName CertPilot {
+            $script:jobScript = $ScriptBlock
+            $script:jobParameters = $Parameters
+            & $OnComplete $script:jobResult $script:jobMessages
+        }
+        Mock Save-CPConfiguration -ModuleName CertPilot {
+            $script:saved = $Value
+            $notification = if ($Value.Notification) {
+                [PSCustomObject]@{ TeamsWebhookFile = [Environment]::ExpandEnvironmentVariables($Value.Notification.TeamsWebhookFile); When = $Value.Notification.When }
+            }
+            [PSCustomObject]@{ Path = $Path; Servers = [string[]]@('WEB1'); CriticalDays = 7; WarningDays = 16; Notification = $notification; Discovery = $null }
+        }
+        $script:answer = 'Yes'
+        $script:saved = $null
+        $script:jobResult = @($true)
+        $script:jobMessages = @()
+        $script:folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $script:webhookFile = Join-Path $script:folder 'teams-webhook.txt'
+        $script:url = 'https://example.invalid/workflows/abc?sig=geheim'
+        $script:open = {
+            param($Notification)
+            $configuration = [PSCustomObject]@{
+                Path = 'C:\test.psd1'; Servers = [string[]]@('WEB1'); CriticalDays = 7; WarningDays = 16; Notification = $Notification; Discovery = $null
+            }
+            InModuleScope CertPilot -Parameters @{ Configuration = $configuration; Default = (Join-Path $script:folder 'standaard\teams-webhook.txt') } {
+                param($Configuration, $Default)
+                $script:CPGuiWebhookFile = $Default
+                Initialize-CPGui -Window (Import-CPGuiWindow) -Configuration $Configuration -ConfigurationFile 'C:\test.psd1'
+            }
+            InModuleScope CertPilot { $script:CPGui }
+        }
+        $script:click = {
+            param($button)
+            $button.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+        }
+    }
+
+    AfterEach {
+        InModuleScope CertPilot { $script:CPGuiWebhookFile = '%LOCALAPPDATA%\CertPilot\teams-webhook.txt' }
+    }
+
+    It 'zegt dat meldingen uit staan, en kiest standaard "als er iets vernieuwd werd of misliep"' {
+        $gui = & $script:open $null
+        $gui.Controls.NotificationStatusText.Text | Should -Be 'Meldingen staan uit.'
+        $gui.Controls.NotificationWhenBox.SelectedItem.Tag | Should -Be 'OnChange'
+        $gui.Controls.NotificationOffButton.IsEnabled | Should -BeFalse
+    }
+
+    It 'toont aan, wanneer en het bestand, maar nooit het adres' {
+        $null = New-Item -Path $script:webhookFile -ItemType File -Force -Value $script:url
+        $gui = & $script:open ([PSCustomObject]@{ TeamsWebhookFile = $script:webhookFile; When = 'Always' })
+        $gui.Controls.NotificationStatusText.Text | Should -Be ("Meldingen staan aan: na elke uitvoering. Het adres staat in $($script:webhookFile); vul een nieuw adres in om het te vervangen.")
+        $gui.Controls.NotificationWhenBox.SelectedItem.Tag | Should -Be 'Always'
+        $gui.Controls.NotificationUrlBox.Password | Should -Be ''
+        $gui.Controls.NotificationOffButton.IsEnabled | Should -BeTrue
+    }
+
+    It 'waarschuwt als het bestand met het adres ontbreekt' {
+        $gui = & $script:open ([PSCustomObject]@{ TeamsWebhookFile = $script:webhookFile; When = 'OnChange' })
+        $gui.Controls.NotificationStatusText.Text | Should -BeLike '*Let op: dat bestand bestaat niet; plak het adres opnieuw.'
+    }
+
+    It 'bewaart een nieuw adres buiten de configuratie, en zet het blok Notification met het pad' {
+        $gui = & $script:open $null
+        $gui.Controls.NotificationUrlBox.Password = $script:url
+        $gui.Controls.NotificationWhenBox.SelectedIndex = 1
+        & $script:click $gui.Controls.NotificationSaveButton
+        $default = Join-Path $script:folder 'standaard\teams-webhook.txt'
+        Get-Content -LiteralPath $default -Raw | Should -BeExactly $script:url
+        $script:saved.Notification.TeamsWebhookFile | Should -Be $default
+        $script:saved.Notification.When | Should -Be 'OnFailure'
+        $gui.Controls.NotificationUrlBox.Password | Should -Be ''
+        $gui.Controls.StatusText.Text | Should -Be 'Meldingen in Teams staan aan: alleen als er iets misliep.'
+        Should -Invoke Write-CPLog -ModuleName CertPilot -Times 0 -ParameterFilter { $Message -like '*example.invalid*' }
+    }
+
+    It 'past alleen Wanneer aan zonder nieuw adres, en houdt het bestaande bestand' {
+        $null = New-Item -Path $script:webhookFile -ItemType File -Force -Value $script:url
+        $gui = & $script:open ([PSCustomObject]@{ TeamsWebhookFile = $script:webhookFile; When = 'OnChange' })
+        $gui.Controls.NotificationWhenBox.SelectedIndex = 2
+        & $script:click $gui.Controls.NotificationSaveButton
+        $script:saved.Notification.TeamsWebhookFile | Should -Be $script:webhookFile
+        $script:saved.Notification.When | Should -Be 'Always'
+        Get-Content -LiteralPath $script:webhookFile -Raw | Should -BeExactly $script:url
+    }
+
+    It 'weigert <Name>' -ForEach @(
+        @{ Name = 'opslaan zonder adres'; Url = ''; Expected = 'Plak eerst het webhook-adres uit de workflow in Teams.' }
+        @{ Name = 'een adres zonder https'; Url = 'http://example.invalid/x'; Expected = 'Dat is geen webhook-adres*' }
+    ) {
+        $gui = & $script:open $null
+        $gui.Controls.NotificationUrlBox.Password = $Url
+        & $script:click $gui.Controls.NotificationSaveButton
+        $gui.Controls.StatusText.Text | Should -BeLike $Expected
+        Should -Invoke Save-CPConfiguration -ModuleName CertPilot -Times 0 -Exactly
+    }
+
+    It 'vraagt eerst de servers op te slaan bij een eerste start' {
+        $gui = & $script:open $null
+        InModuleScope CertPilot { $script:CPGui.FirstRun = $true }
+        $gui.Controls.NotificationUrlBox.Password = $script:url
+        & $script:click $gui.Controls.NotificationSaveButton
+        $gui.Controls.StatusText.Text | Should -BeLike 'Sla eerst de servers op*'
+        Should -Invoke Save-CPConfiguration -ModuleName CertPilot -Times 0 -Exactly
+    }
+
+    It 'zet meldingen uit na een bevestiging, en laat het bestand staan' {
+        $null = New-Item -Path $script:webhookFile -ItemType File -Force -Value $script:url
+        $gui = & $script:open ([PSCustomObject]@{ TeamsWebhookFile = $script:webhookFile; When = 'OnChange' })
+        & $script:click $gui.Controls.NotificationOffButton
+        $script:messageText | Should -BeLike "Meldingen in Teams uitzetten?*$($script:webhookFile)*"
+        $script:saved.ContainsKey('Notification') | Should -BeTrue
+        $script:saved.Notification | Should -BeNullOrEmpty
+        $gui.Controls.NotificationStatusText.Text | Should -Be 'Meldingen staan uit.'
+        Test-Path -LiteralPath $script:webhookFile | Should -BeTrue
+    }
+
+    It 'zet niets uit als het antwoord nee is' {
+        $script:answer = 'No'
+        $gui = & $script:open ([PSCustomObject]@{ TeamsWebhookFile = $script:webhookFile; When = 'OnChange' })
+        & $script:click $gui.Controls.NotificationOffButton
+        Should -Invoke Save-CPConfiguration -ModuleName CertPilot -Times 0 -Exactly
+    }
+
+    It 'toont een fout van Save-CPConfiguration' {
+        Mock Save-CPConfiguration -ModuleName CertPilot { throw 'bestand is alleen-lezen' }
+        $gui = & $script:open $null
+        $gui.Controls.NotificationUrlBox.Password = $script:url
+        & $script:click $gui.Controls.NotificationSaveButton
+        $gui.Controls.SettingsErrorText.Text | Should -Be 'bestand is alleen-lezen'
+        $gui.Controls.StatusText.Text | Should -Be 'Meldingen niet opgeslagen: kijk de rode melding na.'
+    }
+
+    Context 'testmelding' {
+        It 'test een ingevuld adres voor het opgeslagen is' {
+            $gui = & $script:open $null
+            $gui.Controls.NotificationUrlBox.Password = $script:url
+            & $script:click $gui.Controls.NotificationTestButton
+            $script:jobParameters.Url | Should -Be $script:url
+            $script:jobParameters.WebhookFile | Should -Be ''
+            $gui.Controls.StatusText.Text | Should -Be 'Testmelding verstuurd. Kijk in het Teams-kanaal; het kan een minuut duren.'
+        }
+
+        It 'gebruikt anders het bewaarde adres' {
+            $gui = & $script:open ([PSCustomObject]@{ TeamsWebhookFile = $script:webhookFile; When = 'OnChange' })
+            & $script:click $gui.Controls.NotificationTestButton
+            $script:jobParameters.Url | Should -Be ''
+            $script:jobParameters.WebhookFile | Should -Be $script:webhookFile
+        }
+
+        It 'toont waarom de testmelding niet vertrok' {
+            $script:jobResult = @($false)
+            $script:jobMessages = @('Teams-melding niet verstuurd: 404 Not Found')
+            $gui = & $script:open ([PSCustomObject]@{ TeamsWebhookFile = $script:webhookFile; When = 'OnChange' })
+            & $script:click $gui.Controls.NotificationTestButton
+            $gui.Controls.StatusText.Text | Should -Be 'Testmelding niet verstuurd: Teams-melding niet verstuurd: 404 Not Found'
+        }
+
+        It 'vraagt een adres als er niets is' {
+            $gui = & $script:open $null
+            & $script:click $gui.Controls.NotificationTestButton
+            $gui.Controls.StatusText.Text | Should -Be 'Plak eerst het webhook-adres uit de workflow in Teams.'
+            Should -Invoke Invoke-CPGuiJob -ModuleName CertPilot -Times 0 -Exactly
+        }
+
+        It 'stuurt in de taak via een tijdelijk bestand, en ruimt het op' {
+            Mock Send-CPTeamsNotification -ModuleName CertPilot {
+                $script:sentFile = $WebhookFile
+                $script:sentUrl = Get-Content -LiteralPath $WebhookFile -Raw
+                $script:sentTitle = $Title
+                $true
+            }
+            $gui = & $script:open $null
+            $gui.Controls.NotificationUrlBox.Password = $script:url
+            & $script:click $gui.Controls.NotificationTestButton
+            $call = @{ ScriptBlock = $script:jobScript; Parameters = $script:jobParameters }
+            InModuleScope CertPilot -Parameters @{ Call = $call } {
+                param($Call)
+                & $Call.ScriptBlock -Url $Call.Parameters.Url -WebhookFile $Call.Parameters.WebhookFile
+            } | Should -BeTrue
+            $script:sentUrl | Should -BeExactly $script:url
+            $script:sentTitle | Should -Be 'CertPilot: testmelding'
+            Test-Path -LiteralPath $script:sentFile | Should -BeFalse
+        }
+    }
+}
