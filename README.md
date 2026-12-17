@@ -12,13 +12,14 @@ De aanleiding: publieke TLS-certificaten worden steeds korter geldig, tot 47 dag
 2. [Vereisten](#vereisten)
 3. [Installatie](#installatie)
 4. [Configuratie](#configuratie)
-5. [Gebruik](#gebruik)
-6. [De functies](#de-functies)
-7. [Logging, rapporten en dashboard](#logging-rapporten-en-dashboard)
-8. [Het labo](#het-labo)
-9. [Projectstructuur](#projectstructuur)
-10. [Tests](#tests)
-11. [Bronnen en hulpmiddelen](#bronnen-en-hulpmiddelen)
+5. [Aan de slag zonder labo](#aan-de-slag-zonder-labo)
+6. [Gebruik](#gebruik)
+7. [De functies](#de-functies)
+8. [Logging, rapporten en dashboard](#logging-rapporten-en-dashboard)
+9. [Het labo](#het-labo)
+10. [Projectstructuur](#projectstructuur)
+11. [Tests](#tests)
+12. [Bronnen en hulpmiddelen](#bronnen-en-hulpmiddelen)
 
 ## Wat CertPilot doet
 
@@ -123,6 +124,48 @@ Een relatief pad bij `LogPath` of `ReportPath` geldt tegenover de map van het co
 
 CertPilot controleert het bestand bij het inlezen. Een ontbrekende sleutel of een ongeldige waarde geeft meteen een duidelijke fout, bijvoorbeeld `CriticalDays ontbreekt in de configuratie.`
 
+## Aan de slag zonder labo
+
+Zonder tweede server of domein kan CertPilot de certificaten van je eigen pc bewaken. CertPilot spreekt je pc dan aan als `localhost`, via remoting, net zoals een server.
+
+| Wat | Op je eigen pc |
+|-----|----------------|
+| Inventaris, status, rapport en dashboard | Ja, met IIS op je pc |
+| Netwerkscan | Ja: die gebruikt geen remoting |
+| Vernieuwen via ACME | Alleen met een eigen CA, zoals step-ca in Docker, en met HTTP-01. DNS-01 heeft een Windows DNS-server nodig. |
+| Vernieuwen via AD CS | Nee: daarvoor is een domein nodig |
+| Remote Desktop | Niet op Windows Home: daar draait geen RDP-server |
+
+**Eenmalig klaarmaken:**
+
+1. **IIS aanzetten.** Voer dit uit in een PowerShell als administrator, of kies bij Windows-onderdelen "Internet Information Services":
+
+   ```powershell
+   Enable-WindowsOptionalFeature -Online -All -FeatureName IIS-WebServerRole, IIS-WebServer, IIS-ManagementScriptingTools
+   ```
+
+2. **Het venster openen** met `Start-CPGui`, en bij Instellingen op **Deze pc toevoegen** klikken. Het paneel **Deze pc** toont wat er nog ontbreekt, met een knop voor elk probleem:
+   - **Remoting aanzetten:** Windows vraagt om toestemming, en daarna voert Windows PowerShell `Enable-PSRemoting -SkipNetworkProfileCheck -Force` uit. Zonder het venster voer je dat commando zelf uit in Windows PowerShell als administrator.
+   - **Opnieuw openen als administrator:** CertPilot leest en installeert de certificaten van je pc alleen met adminrechten. Zonder het venster start je PowerShell zelf als administrator.
+3. **Verbinding testen,** en op **Opslaan** klikken.
+4. **Optioneel, testsites:** `Lab\Initialize-CPLab.ps1` werkt ook op je eigen pc, in Windows PowerShell als administrator. Het maakt 15 IIS-sites met certificaten in elke status. Zie [Het labo](#het-labo).
+
+**Wat `Enable-PSRemoting` verandert:**
+- De dienst WinRM start, en start voortaan mee met Windows.
+- Er komt een listener op poort 5985, en een regel in de firewall. Op een openbaar netwerk geldt die regel alleen voor je eigen subnet. Alleen een administrator van je pc kan zo verbinden.
+- Op Windows 10 en 11 wordt `LocalAccountTokenFilterPolicy` op 1 gezet. Daardoor krijgt een lokaal administratoraccount dat via het netwerk verbindt, volle adminrechten.
+
+**Terugdraaien:** voer dit uit in Windows PowerShell als administrator, in deze volgorde.
+
+```powershell
+Disable-PSRemoting -Force
+winrm delete winrm/config/Listener?Address=*+Transport=HTTP
+Set-NetFirewallRule -DisplayName 'Windows Remote Management (HTTP-In)' -Enabled False
+Stop-Service -Name WinRM
+Set-Service -Name WinRM -StartupType Manual
+Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name LocalAccountTokenFilterPolicy -Value 0
+```
+
 ## Gebruik
 
 ### Met het venster
@@ -137,7 +180,7 @@ Een venster (WPF) met vier tabbladen:
 - **Inventaris:** tegels per status en een tabel met elk certificaat. Klik op een kolom om te sorteren, en zoek op naam, server, site, uitgever of status. Vink certificaten aan, of klik op "Selecteer wat aandacht vraagt", en klik op "Geselecteerde vernieuwen". Na een bevestiging worden ze aangevraagd en geïnstalleerd; een paneel boven de tabel toont het resultaat, met de reden van wat mislukte. "Rapport maken" schrijft het rapport in HTML (om te lezen) en CSV (voor Excel), met knoppen om elk bestand of de map te openen; "Dashboard openen" werkt het dashboard bij en opent het.
 - **Netwerkscan:** scant met het blok `Discovery` uit de configuratie, en markeert servers die niet in `Servers` staan en self-signed certificaten. Het dashboard gebruikt daarna deze scan.
 - **Instellingen:**
-  - servers toevoegen en verwijderen; "Deze pc toevoegen" voegt `localhost` toe;
+  - servers toevoegen en verwijderen; "Deze pc toevoegen" voegt `localhost` toe. Het paneel **Deze pc** toont dan wat er op je pc nog ontbreekt, met knoppen om remoting aan te zetten en het venster opnieuw als administrator te openen (zie [Aan de slag zonder labo](#aan-de-slag-zonder-labo));
   - **Verbinding testen:** per server de naam, WinRM (poort 5985), het aanmelden, de adminrechten en IIS, met in gewone taal wat er ontbreekt en wat je eraan doet;
   - de drempels en de mappen, en **Opslaan**. Alleen die waarden veranderen in het bestand; commentaar en de andere blokken blijven staan. Het venster controleert het resultaat voor het het bestand vervangt;
   - het **account** voor de servers. Zonder `-Credential` gebruikt het venster je eigen Windows-account;

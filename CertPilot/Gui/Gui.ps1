@@ -36,6 +36,7 @@ $script:CPGuiControlNames = @(
     'LogPathText', 'LogBox', 'LogReloadButton', 'ReportButton',
     'SettingsTab', 'WelcomePanel', 'SaveSettingsButton', 'SettingsErrorText', 'ConfigPathText',
     'ServerBox', 'AddServerButton', 'ServerList', 'LocalhostButton', 'RemoveServerButton', 'TestConnectionButton', 'ConnectionGrid',
+    'LocalPanel', 'LocalText', 'LocalActions', 'LocalRemotingButton', 'LocalAdminButton',
     'AccountText', 'AccountUserBox', 'AccountPasswordBox', 'AccountWindowsButton', 'AccountUseButton',
     'CriticalDaysBox', 'WarningDaysBox', 'LogPathBox', 'ReportPathBox',
     'TaskStatusText', 'TaskTimeBox', 'TaskWarningCheck', 'TaskRemoveButton', 'TaskRegisterButton',
@@ -301,6 +302,7 @@ function Initialize-CPGui {
         FirstRun          = [bool]$FirstRun
         ServerItems       = [System.Collections.ObjectModel.ObservableCollection[string]]::new()
         ConnectionRows    = [System.Collections.ObjectModel.ObservableCollection[object]]::new()
+        Local             = $null
         TaskExists        = $false
         Report            = $null
         Job               = $null
@@ -312,6 +314,8 @@ function Initialize-CPGui {
     $controls.ConnectionGrid.ItemsSource = $script:CPGui.ConnectionRows
     Show-CPGuiConfiguration
     Show-CPGuiSettingForm
+    # Staat localhost in de lijst, dan toont het paneel Deze pc wat er nog ontbreekt.
+    $script:CPGui.ServerItems.Add_CollectionChanged({ Show-CPGuiLocal })
     $controls.ScanButton.Add_Click({ Invoke-CPGuiScan })
     $controls.ReportButton.Add_Click({ Invoke-CPGuiReport })
     $controls.AddServerButton.Add_Click({ Add-CPGuiServer -Name $script:CPGui.Controls.ServerBox.Text })
@@ -329,6 +333,8 @@ function Initialize-CPGui {
             Show-CPGuiStatus -Busy $false
         })
     $controls.TestConnectionButton.Add_Click({ Invoke-CPGuiConnectionTest })
+    $controls.LocalRemotingButton.Add_Click({ Invoke-CPGuiLocalRemoting })
+    $controls.LocalAdminButton.Add_Click({ Invoke-CPGuiAdminRestart })
     $controls.SaveSettingsButton.Add_Click({ Invoke-CPGuiSave })
     $controls.AccountUseButton.Add_Click({ Use-CPGuiAccount })
     $controls.AccountWindowsButton.Add_Click({ Use-CPGuiAccount -Windows })
@@ -428,6 +434,8 @@ function Show-CPGuiStatus {
     $controls.DashboardButton.IsEnabled = (-not $Busy) -and $hasItems
     $controls.ReportButton.IsEnabled = (-not $Busy) -and $hasItems
     $controls.TestConnectionButton.IsEnabled = (-not $Busy) -and @($script:CPGui.ServerItems).Count -gt 0
+    $controls.LocalRemotingButton.IsEnabled = -not $Busy
+    $controls.LocalAdminButton.IsEnabled = -not $Busy
     $controls.SaveSettingsButton.IsEnabled = -not $Busy
     $controls.TaskRegisterButton.IsEnabled = -not $Busy
     $controls.TaskRemoveButton.IsEnabled = (-not $Busy) -and $script:CPGui.TaskExists
@@ -1258,6 +1266,7 @@ function Show-CPGuiSettingForm {
     $controls.SettingsErrorText.Visibility = 'Collapsed'
     Show-CPGuiAccount
     Show-CPGuiNotification
+    Show-CPGuiLocal
 }
 
 function Show-CPGuiAccount {
@@ -1978,4 +1987,192 @@ function Invoke-CPGuiNotificationTest {
         }
         Show-CPGuiStatus -Busy $false -Message $message
     }
+}
+
+function Get-CPGuiLocalText {
+    <#
+    .SYNOPSIS
+        Zet het resultaat van Get-CPLocalReadiness om naar de uitleg in het paneel Deze pc.
+    .PARAMETER Readiness
+        Het resultaat van Get-CPLocalReadiness: IsAdmin, Remoting en IIS.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [object]$Readiness
+    )
+
+    $lines = @(
+        if ($Readiness.IsAdmin -and $Readiness.Remoting -and $Readiness.IIS) {
+            'Deze pc is klaar. Klik op Verbinding testen om het na te kijken.'
+        }
+        if ($Readiness.IsAdmin) {
+            '- PowerShell draait als administrator.'
+        }
+        else {
+            '- PowerShell draait niet als administrator. Dat is nodig om de certificaten van deze pc te lezen en te installeren: klik op "Opnieuw openen als administrator".'
+        }
+        if ($Readiness.Remoting) {
+            '- Remoting staat aan.'
+        }
+        else {
+            '- Remoting staat uit. CertPilot leest ook deze pc via remoting: klik een keer op "Remoting aanzetten".'
+        }
+        if ($Readiness.IIS) {
+            '- IIS staat aan.'
+        }
+        else {
+            '- IIS staat niet op deze pc, dus er zijn geen websites. Zet het aan als administrator: zie "Aan de slag zonder labo" in de README.'
+        }
+    )
+    $lines -join [Environment]::NewLine
+}
+
+function Show-CPGuiLocal {
+    <#
+    .SYNOPSIS
+        Toont het paneel Deze pc zolang localhost (of de eigen naam) in de lijst met servers staat.
+    .DESCRIPTION
+        De toestand van deze pc wordt een keer bekeken, en bewaard in $script:CPGui.Local.
+        Refresh kijkt opnieuw, bijvoorbeeld nadat remoting aangezet is.
+    .PARAMETER Refresh
+        De toestand opnieuw bekijken.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [switch]$Refresh
+    )
+
+    $controls = $script:CPGui.Controls
+    $hasLocal = @($script:CPGui.ServerItems | Where-Object { $_ -and (Test-CPLocalComputer -ComputerName $_) }).Count -gt 0
+    if (-not $hasLocal) {
+        $controls.LocalPanel.Visibility = 'Collapsed'
+        return
+    }
+    if ($Refresh -or -not $script:CPGui.Local) {
+        $script:CPGui.Local = Get-CPLocalReadiness
+    }
+    $local = $script:CPGui.Local
+    $controls.LocalText.Text = Get-CPGuiLocalText -Readiness $local
+    $controls.LocalRemotingButton.Visibility = if ($local.Remoting) { 'Collapsed' } else { 'Visible' }
+    $controls.LocalAdminButton.Visibility = if ($local.IsAdmin) { 'Collapsed' } else { 'Visible' }
+    $controls.LocalActions.Visibility = if ($local.Remoting -and $local.IsAdmin) { 'Collapsed' } else { 'Visible' }
+    $controls.LocalPanel.Visibility = 'Visible'
+}
+
+function Invoke-CPGuiLocalRemoting {
+    <#
+    .SYNOPSIS
+        Zet na een bevestiging remoting aan op deze pc (Enable-CPLocalRemoting), op de achtergrond.
+    .DESCRIPTION
+        Windows vraagt daarna zelf om toestemming (UAC). Het venster wacht op de
+        achtergrond, zodat het blijft reageren.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    if ($script:CPGui.Busy) {
+        return
+    }
+    $text = 'Remoting aanzetten op deze pc?' + [Environment]::NewLine + [Environment]::NewLine +
+    'Windows vraagt daarna om toestemming. Dan voert Windows PowerShell als administrator Enable-PSRemoting uit. Dat:' + [Environment]::NewLine +
+    '- start de dienst WinRM, die voortaan mee opstart;' + [Environment]::NewLine +
+    '- opent poort 5985 in de firewall. Alleen een administrator van deze pc kan zo verbinden;' + [Environment]::NewLine +
+    '- zet LocalAccountTokenFilterPolicy op 1.' + [Environment]::NewLine + [Environment]::NewLine +
+    'Hoe je dit terugdraait, staat in de README bij "Aan de slag zonder labo".'
+    if ((Show-CPGuiMessageBox -Text $text -Buttons YesNo -Icon Question) -ne 'Yes') {
+        Show-CPGuiStatus -Busy $false -Message 'Remoting niet aangezet.'
+        return
+    }
+
+    Show-CPGuiStatus -Busy $true -Message 'Remoting aanzetten: Windows vraagt om toestemming ...'
+    Invoke-CPGuiJob -ScriptBlock {
+        # Enable-CPLocalRemoting is privaat: het draait in de module zelf.
+        & (Get-Module -Name CertPilot) { Enable-CPLocalRemoting -Confirm:$false }
+    } -OnComplete {
+        param($result, $messages)
+        $outcome = @($result | Where-Object { $_ -and $_.PSObject.Properties['Success'] }) | Select-Object -First 1
+        $message = if (-not $outcome) {
+            'Remoting aanzetten gaf geen resultaat: {0}' -f (@($messages | Where-Object { $_ }) -join ' ')
+        }
+        elseif ($outcome.Success) {
+            '{0} Klik op Verbinding testen.' -f $outcome.Message
+        }
+        else {
+            $outcome.Message
+        }
+        Show-CPGuiLocal -Refresh
+        Show-CPGuiStatus -Busy $false -Message $message
+    }
+}
+
+function Get-CPGuiAdminCommand {
+    <#
+    .SYNOPSIS
+        Geeft het commando dat het venster opnieuw opent: de module laden en Start-CPGui met hetzelfde configuratiebestand.
+    .DESCRIPTION
+        Lukt het starten niet, dan blijft de console open met de fout, tot je op Enter drukt.
+    .PARAMETER ModulePath
+        Het pad naar CertPilot.psd1.
+    .PARAMETER ConfigurationPath
+        Het configuratiebestand van het venster.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ModulePath,
+
+        [Parameter(Mandatory)]
+        [string]$ConfigurationPath
+    )
+
+    $quote = { param($Value) "'" + ($Value -replace "'", "''") + "'" }
+    'try {{ Import-Module -Name {0} -Force -ErrorAction Stop; Start-CPGui -ConfigurationPath {1} }} catch {{ Write-Host $_ -ForegroundColor Red; $null = Read-Host ''Druk op Enter om te sluiten'' }}' -f
+    (& $quote $ModulePath), (& $quote $ConfigurationPath)
+}
+
+function Invoke-CPGuiAdminRestart {
+    <#
+    .SYNOPSIS
+        Opent het venster opnieuw als administrator, en sluit dit venster.
+    .DESCRIPTION
+        Windows vraagt om toestemming (UAC). Wordt die geweigerd, dan blijft dit venster
+        open. Het nieuwe venster gebruikt het eigen Windows-account en hetzelfde
+        configuratiebestand; wat niet opgeslagen is, gaat verloren.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param()
+
+    if ($script:CPGui.Busy -or -not (Test-CPGuiCanClose)) {
+        return
+    }
+    $text = 'Het venster opnieuw openen als administrator?' + [Environment]::NewLine + [Environment]::NewLine +
+    'Windows vraagt om toestemming. Daarna sluit dit venster, en opent een nieuw venster met hetzelfde configuratiebestand. Wat je nog niet opsloeg, gaat verloren.'
+    if ((Show-CPGuiMessageBox -Text $text -Buttons YesNo -Icon Question) -ne 'Yes') {
+        return
+    }
+
+    $modulePath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'CertPilot.psd1'
+    $command = Get-CPGuiAdminCommand -ModulePath $modulePath -ConfigurationPath $script:CPGui.ConfigurationFile
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($command))
+    try {
+        $null = Start-Process -FilePath ([Environment]::ProcessPath) -Verb RunAs -ErrorAction Stop `
+            -ArgumentList '-NoProfile', '-STA', '-WindowStyle', 'Minimized', '-EncodedCommand', $encoded
+    }
+    catch {
+        $message = if (Test-CPUserCancelled -Exception $_.Exception) {
+            'Geannuleerd: het venster blijft open zonder adminrechten.'
+        }
+        else {
+            'Opnieuw openen als administrator lukte niet: {0}' -f $_.Exception.Message
+        }
+        Show-CPGuiStatus -Busy $false -Message $message
+        return
+    }
+    $script:CPGui.Window.Close()
 }

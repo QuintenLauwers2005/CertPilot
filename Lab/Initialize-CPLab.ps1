@@ -130,7 +130,12 @@ $sites = @(
 )
 
 if (-not (Get-Service -Name 'W3SVC' -ErrorAction SilentlyContinue)) {
-    throw 'IIS is niet geinstalleerd op deze machine. Installeer het met: Install-WindowsFeature Web-Server -IncludeManagementTools'
+    # Install-WindowsFeature bestaat alleen op Windows Server; op Windows 10 en 11 is IIS een optioneel onderdeel.
+    $isServer = (Get-CimInstance -ClassName Win32_OperatingSystem).ProductType -ne 1
+    if ($isServer) {
+        throw 'IIS is niet geinstalleerd op deze machine. Installeer het met: Install-WindowsFeature Web-Server -IncludeManagementTools'
+    }
+    throw 'IIS is niet geinstalleerd op deze pc. Installeer het als administrator met: Enable-WindowsOptionalFeature -Online -All -FeatureName IIS-WebServerRole, IIS-WebServer, IIS-ManagementScriptingTools'
 }
 if (-not (Get-Module -ListAvailable -Name 'IISAdministration')) {
     throw 'De module IISAdministration is niet beschikbaar op deze machine.'

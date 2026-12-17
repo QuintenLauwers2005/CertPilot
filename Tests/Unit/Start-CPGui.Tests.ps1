@@ -1401,3 +1401,186 @@ Describe 'Meldingen in het venster' -Skip:(-not $script:canShowWpf) {
         }
     }
 }
+
+Describe 'Get-CPGuiLocalText' {
+    It 'zegt wat er ontbreekt, met de knop die het oplost' {
+        $text = InModuleScope CertPilot { Get-CPGuiLocalText -Readiness ([PSCustomObject]@{ IsAdmin = $false; Remoting = $false; IIS = $false }) }
+        $lines = $text -split [Environment]::NewLine
+        $lines.Count | Should -Be 3
+        $lines[0] | Should -BeLike '*niet als administrator*"Opnieuw openen als administrator"*'
+        $lines[1] | Should -BeLike '*Remoting staat uit*"Remoting aanzetten"*'
+        $lines[2] | Should -BeLike '*IIS staat niet op deze pc*Aan de slag zonder labo*'
+    }
+
+    It 'zegt dat de pc klaar is als alles in orde is' {
+        $text = InModuleScope CertPilot { Get-CPGuiLocalText -Readiness ([PSCustomObject]@{ IsAdmin = $true; Remoting = $true; IIS = $true }) }
+        ($text -split [Environment]::NewLine)[0] | Should -Be 'Deze pc is klaar. Klik op Verbinding testen om het na te kijken.'
+        $text | Should -BeLike '*- PowerShell draait als administrator.*- Remoting staat aan.*- IIS staat aan.'
+    }
+}
+
+Describe 'Get-CPGuiAdminCommand' {
+    It 'laadt de module en opent het venster met hetzelfde bestand, ook met een apostrof in het pad' {
+        $command = InModuleScope CertPilot { Get-CPGuiAdminCommand -ModulePath "C:\it's\CertPilot.psd1" -ConfigurationPath 'C:\a b\CertPilot.psd1' }
+        $command | Should -BeLike "*Import-Module -Name 'C:\it''s\CertPilot.psd1' -Force*Start-CPGui -ConfigurationPath 'C:\a b\CertPilot.psd1'*"
+        $errors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$null, [ref]$errors)
+        $errors | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Deze pc in het venster' -Skip:(-not $script:canShowWpf) {
+    BeforeEach {
+        Mock Write-CPLog -ModuleName CertPilot { }
+        Mock Show-CPGuiMessageBox -ModuleName CertPilot { $script:messageText = $Text; $script:answer }
+        Mock Get-CPLocalReadiness -ModuleName CertPilot { $script:readiness }
+        Mock Invoke-CPGuiJob -ModuleName CertPilot {
+            # De taak echt uitvoeren, in dit proces, zodat de mocks gelden.
+            & $OnComplete (& $ScriptBlock @Parameters) @()
+        }
+        Mock Stop-CPGuiJob -ModuleName CertPilot { }
+        $script:answer = 'Yes'
+        $script:readiness = [PSCustomObject]@{ IsAdmin = $false; Remoting = $false; IIS = $true }
+        $script:open = {
+            param([string[]]$Servers)
+            $configuration = [PSCustomObject]@{
+                Path = 'C:\test.psd1'; Servers = $Servers; CriticalDays = 7; WarningDays = 16; Notification = $null; Discovery = $null
+            }
+            InModuleScope CertPilot -Parameters @{ Configuration = $configuration } {
+                param($Configuration)
+                Initialize-CPGui -Window (Import-CPGuiWindow) -Configuration $Configuration -ConfigurationFile 'C:\test.psd1'
+            }
+            InModuleScope CertPilot { $script:CPGui }
+        }
+        $script:click = {
+            param($button)
+            $button.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+        }
+    }
+
+    It 'verbergt het paneel zonder deze pc in de lijst' {
+        $gui = & $script:open @('WEB1')
+        $gui.Controls.LocalPanel.Visibility | Should -Be 'Collapsed'
+        Should -Invoke Get-CPLocalReadiness -ModuleName CertPilot -Times 0 -Exactly
+    }
+
+    It 'toont het paneel voor <Name>, met de knoppen die nodig zijn' -ForEach @(
+        @{ Name = 'localhost' }
+        @{ Name = '127.0.0.1' }
+        @{ Name = [Environment]::MachineName }
+    ) {
+        $gui = & $script:open @('WEB1', $Name)
+        $gui.Controls.LocalPanel.Visibility | Should -Be 'Visible'
+        $gui.Controls.LocalText.Text | Should -BeLike '*niet als administrator*Remoting staat uit*IIS staat aan.'
+        $gui.Controls.LocalRemotingButton.Visibility | Should -Be 'Visible'
+        $gui.Controls.LocalAdminButton.Visibility | Should -Be 'Visible'
+    }
+
+    It 'verbergt de knoppen als alles in orde is' {
+        $script:readiness = [PSCustomObject]@{ IsAdmin = $true; Remoting = $true; IIS = $true }
+        $gui = & $script:open @('localhost')
+        $gui.Controls.LocalActions.Visibility | Should -Be 'Collapsed'
+        $gui.Controls.LocalText.Text | Should -BeLike 'Deze pc is klaar.*'
+    }
+
+    It 'verschijnt met "Deze pc toevoegen", verdwijnt bij Verwijderen, en kijkt de pc maar een keer na' {
+        $gui = & $script:open @('WEB1')
+        & $script:click $gui.Controls.LocalhostButton
+        $gui.Controls.LocalPanel.Visibility | Should -Be 'Visible'
+        $gui.Controls.ServerBox.Text = 'WEB2'
+        & $script:click $gui.Controls.AddServerButton
+        Should -Invoke Get-CPLocalReadiness -ModuleName CertPilot -Times 1 -Exactly
+        $gui.Controls.ServerList.SelectedItem = 'localhost'
+        & $script:click $gui.Controls.RemoveServerButton
+        $gui.Controls.LocalPanel.Visibility | Should -Be 'Collapsed'
+    }
+
+    Context 'Remoting aanzetten' {
+        It 'vraagt eerst, en doet niets bij nee' {
+            $script:answer = 'No'
+            Mock Enable-CPLocalRemoting -ModuleName CertPilot { }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalRemotingButton
+            $script:messageText | Should -BeLike 'Remoting aanzetten op deze pc?*Enable-PSRemoting*poort 5985*LocalAccountTokenFilterPolicy*Aan de slag zonder labo*'
+            Should -Invoke Enable-CPLocalRemoting -ModuleName CertPilot -Times 0 -Exactly
+            $gui.Controls.StatusText.Text | Should -Be 'Remoting niet aangezet.'
+        }
+
+        It 'zet remoting aan, en kijkt de pc daarna opnieuw na' {
+            Mock Enable-CPLocalRemoting -ModuleName CertPilot {
+                $script:readiness = [PSCustomObject]@{ IsAdmin = $false; Remoting = $true; IIS = $true }
+                [PSCustomObject]@{ Success = $true; Message = 'Remoting staat aan op deze pc.' }
+            }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalRemotingButton
+            Should -Invoke Enable-CPLocalRemoting -ModuleName CertPilot -Times 1 -Exactly
+            $gui.Controls.StatusText.Text | Should -Be 'Remoting staat aan op deze pc. Klik op Verbinding testen.'
+            $gui.Controls.LocalRemotingButton.Visibility | Should -Be 'Collapsed'
+            $gui.Controls.LocalText.Text | Should -BeLike '*Remoting staat aan.*'
+            Should -Invoke Get-CPLocalReadiness -ModuleName CertPilot -Times 2 -Exactly
+        }
+
+        It 'toont waarom het niet lukte' {
+            Mock Enable-CPLocalRemoting -ModuleName CertPilot { [PSCustomObject]@{ Success = $false; Message = 'Geannuleerd: Windows kreeg geen toestemming. Er is niets veranderd.' } }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalRemotingButton
+            $gui.Controls.StatusText.Text | Should -Be 'Geannuleerd: Windows kreeg geen toestemming. Er is niets veranderd.'
+            $gui.Controls.LocalRemotingButton.Visibility | Should -Be 'Visible'
+        }
+
+        It 'meldt een taak zonder resultaat' {
+            Mock Invoke-CPGuiJob -ModuleName CertPilot { & $OnComplete @() @('kapot') }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalRemotingButton
+            $gui.Controls.StatusText.Text | Should -Be 'Remoting aanzetten gaf geen resultaat: kapot'
+        }
+    }
+
+    Context 'Opnieuw openen als administrator' {
+        It 'vraagt eerst, en doet niets bij nee' {
+            $script:answer = 'No'
+            Mock Start-Process -ModuleName CertPilot { }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalAdminButton
+            $script:messageText | Should -BeLike '*opnieuw openen als administrator?*niet opsloeg*'
+            Should -Invoke Start-Process -ModuleName CertPilot -Times 0 -Exactly
+        }
+
+        It 'start PowerShell als administrator met hetzelfde bestand, en sluit dit venster' {
+            Mock Start-Process -ModuleName CertPilot { }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalAdminButton
+            Should -Invoke Start-Process -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter {
+                $encoded = $ArgumentList[[array]::IndexOf($ArgumentList, '-EncodedCommand') + 1]
+                $command = [System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))
+                $Verb -eq 'RunAs' -and $FilePath -eq [Environment]::ProcessPath -and '-STA' -in $ArgumentList -and
+                $command -like "*CertPilot.psd1'*Start-CPGui -ConfigurationPath 'C:\test.psd1'*"
+            }
+            Should -Invoke Stop-CPGuiJob -ModuleName CertPilot -Times 1 -Exactly
+        }
+
+        It 'blijft open als Windows geen toestemming kreeg' {
+            Mock Start-Process -ModuleName CertPilot { throw [System.InvalidOperationException]::new('x', [System.ComponentModel.Win32Exception]::new(1223)) }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalAdminButton
+            $gui.Controls.StatusText.Text | Should -Be 'Geannuleerd: het venster blijft open zonder adminrechten.'
+            Should -Invoke Stop-CPGuiJob -ModuleName CertPilot -Times 0 -Exactly
+        }
+
+        It 'toont een andere fout' {
+            Mock Start-Process -ModuleName CertPilot { throw 'pwsh niet gevonden' }
+            $gui = & $script:open @('localhost')
+            & $script:click $gui.Controls.LocalAdminButton
+            $gui.Controls.StatusText.Text | Should -Be 'Opnieuw openen als administrator lukte niet: pwsh niet gevonden'
+        }
+
+        It 'start niet opnieuw tijdens een vernieuwing' {
+            Mock Start-Process -ModuleName CertPilot { }
+            $gui = & $script:open @('localhost')
+            InModuleScope CertPilot { $script:CPGui.Job = @{ Kind = 'Renewal' } }
+            & $script:click $gui.Controls.LocalAdminButton
+            Should -Invoke Start-Process -ModuleName CertPilot -Times 0 -Exactly
+            InModuleScope CertPilot { $script:CPGui.Job = $null }
+        }
+    }
+}
