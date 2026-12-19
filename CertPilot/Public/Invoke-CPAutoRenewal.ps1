@@ -23,6 +23,10 @@ function Invoke-CPAutoRenewal {
         melden. De andere servers gaan wel door. Een fout bij het account of de
         configuratie stopt alles, voor er iets verandert.
 
+        Heeft de pc nog geen netwerk, bijvoorbeeld net na de slaapstand, dan wacht de
+        functie eerst tot 2 minuten (Wait-CPNetwork). Komt er geen netwerk, dan stopt
+        ze met de fout "Geen netwerk", in plaats van elke server onbereikbaar te noemen.
+
     .PARAMETER AccountFile
         Een bestand met het account, gemaakt met Get-Credential | Export-Clixml. Het
         account moet adminrechten hebben op de servers en TXT-records mogen maken.
@@ -93,6 +97,12 @@ function Invoke-CPAutoRenewal {
         $credential = Import-Clixml -LiteralPath $AccountFile
         if ($credential -isnot [System.Management.Automation.PSCredential]) {
             throw ('{0} bevat geen account (PSCredential).' -f $AccountFile)
+        }
+
+        # Net na of voor de slaapstand is er soms nog geen netwerk. Zonder deze stap zou
+        # elke server "niet bereikbaar" lijken, terwijl het aan de pc zelf ligt.
+        if (-not (Wait-CPNetwork)) {
+            throw 'Geen netwerk: deze pc had na 2 minuten nog geen netwerkverbinding (slaapstand, of geen wifi?). Er is niets veranderd.'
         }
 
         # 2. Inventaris en status. Een onbereikbare server is geen fout die alles

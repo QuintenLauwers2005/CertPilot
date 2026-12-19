@@ -83,3 +83,74 @@ Describe 'Send-CPTeamsNotification' {
         }
     }
 }
+
+Describe 'Send-CPTeamsNotification bij een tijdelijke fout' {
+    BeforeEach {
+        $script:webhookFile = Join-Path $TestDrive 'webhook.txt'
+        Set-Content -Path $webhookFile -Value $secretUrl -NoNewline
+        $script:calls = 0
+        Mock Write-CPLog { }
+        Mock Start-Sleep { }
+    }
+
+    It 'probeert opnieuw na een netwerkfout, met de pauzes 10 en 30 seconden' {
+        Mock Invoke-RestMethod {
+            $script:calls++
+            if ($script:calls -lt 3) { throw [System.Net.Http.HttpRequestException]::new("No such host is known. ($secretUrl)") }
+        }
+        Send-CPTeamsNotification -WebhookFile $webhookFile -Title 'T' | Should -BeTrue
+        Should -Invoke Invoke-RestMethod -Times 3 -Exactly
+        Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 10 }
+        Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 30 }
+        Should -Invoke Write-CPLog -Times 1 -Exactly -ParameterFilter { $Message -eq 'Teams-melding: poging 1 mislukt, nieuwe poging over 10 seconden.' }
+        Should -Invoke Write-CPLog -Times 0 -ParameterFilter { $Message -like '*geheim123*' }
+    }
+
+    It 'geeft na drie mislukte pogingen $false, zonder het adres te tonen' {
+        Mock Invoke-RestMethod { throw [System.Net.Http.HttpRequestException]::new("No such host is known. ($secretUrl)") }
+        $result = Send-CPTeamsNotification -WebhookFile $webhookFile -Title 'T' -WarningVariable warnings -WarningAction SilentlyContinue
+        $result | Should -BeFalse
+        Should -Invoke Invoke-RestMethod -Times 3 -Exactly
+        "$warnings" | Should -BeLike 'Teams-melding niet verstuurd: No such host is known. (<webhook>)'
+    }
+
+    It 'probeert opnieuw bij <Code> van Teams' -ForEach @(
+        @{ Code = 503 }
+        @{ Code = 429 }
+    ) {
+        Mock Invoke-RestMethod {
+            $script:calls++
+            if ($script:calls -eq 1) {
+                throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('fout', [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]$Code))
+            }
+        }
+        Send-CPTeamsNotification -WebhookFile $webhookFile -Title 'T' | Should -BeTrue
+        Should -Invoke Invoke-RestMethod -Times 2 -Exactly
+    }
+
+    It 'probeert niet opnieuw bij 404: dat gaat niet vanzelf over' {
+        Mock Invoke-RestMethod { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('404', [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::NotFound)) }
+        Send-CPTeamsNotification -WebhookFile $webhookFile -Title 'T' -WarningAction SilentlyContinue | Should -BeFalse
+        Should -Invoke Invoke-RestMethod -Times 1 -Exactly
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+    }
+
+    It 'probeert maar een keer met een lege RetrySeconds' {
+        Mock Invoke-RestMethod { throw [System.Net.Http.HttpRequestException]::new('weg') }
+        Send-CPTeamsNotification -WebhookFile $webhookFile -Title 'T' -RetrySeconds @() -WarningAction SilentlyContinue | Should -BeFalse
+        Should -Invoke Invoke-RestMethod -Times 1 -Exactly
+    }
+}
+
+Describe 'Test-CPTransientWebError' {
+    It '<Name>: <Expected>' -ForEach @(
+        @{ Name = 'naam niet gevonden'; Exception = [System.Net.Http.HttpRequestException]::new('No such host is known.'); Expected = $true }
+        @{ Name = 'socket'; Exception = [System.Net.Sockets.SocketException]::new(11001); Expected = $true }
+        @{ Name = 'time-out'; Exception = [System.Threading.Tasks.TaskCanceledException]::new(); Expected = $true }
+        @{ Name = '502'; Exception = [Microsoft.PowerShell.Commands.HttpResponseException]::new('x', [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::BadGateway)); Expected = $true }
+        @{ Name = '400'; Exception = [Microsoft.PowerShell.Commands.HttpResponseException]::new('x', [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::BadRequest)); Expected = $false }
+        @{ Name = 'een gewone fout'; Exception = [System.InvalidOperationException]::new('x'); Expected = $false }
+    ) {
+        Test-CPTransientWebError -Exception $Exception | Should -Be $Expected
+    }
+}

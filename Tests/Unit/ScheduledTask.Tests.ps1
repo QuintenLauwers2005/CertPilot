@@ -54,6 +54,12 @@ Describe 'Register-CPScheduledTask' {
         $task.Settings.ExecutionTimeLimit | Should -Be 'PT1H'
     }
 
+    It 'start en loopt door op batterij, voor een laptop' {
+        $task = Register-CPScheduledTask -AccountFile $accountFile
+        $task.Settings.DisallowStartIfOnBatteries | Should -BeFalse
+        $task.Settings.StopIfGoingOnBatteries | Should -BeFalse
+    }
+
     Context 'de opdracht van de taak' {
         It 'start pwsh.exe zonder venster, zonder profiel en zonder vragen' {
             $task = Register-CPScheduledTask -AccountFile $accountFile

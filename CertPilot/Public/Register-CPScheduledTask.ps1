@@ -16,7 +16,9 @@ function Register-CPScheduledTask {
         De taak draait als de huidige gebruiker, alleen als die aangemeld is. Zo kan
         ze het accountbestand lezen, het Posh-ACME-account van die gebruiker gebruiken
         en de CA vertrouwen, zonder dat Windows een wachtwoord moet bewaren. Een gemiste
-        uitvoering (pc uit) wordt ingehaald bij de volgende aanmelding.
+        uitvoering (pc uit) wordt ingehaald bij de volgende aanmelding. De taak start
+        ook op batterij: de standaard van Taakplanner (niet op batterij) liet op een
+        laptop hele dagen weg.
 
         Exit code van pwsh.exe:
           0  alles gelukt
@@ -150,7 +152,10 @@ function Register-CPScheduledTask {
         Trigger     = $trigger
         # Interactive: alleen als de gebruiker aangemeld is, en zonder bewaard wachtwoord.
         Principal   = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-        Settings    = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+        # Ook op batterij: standaard start Taakplanner niet op batterij, en op een laptop
+        # viel zo een hele dag weg. Een uitvoering duurt maar even.
+        Settings    = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1) `
+            -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Force       = [bool]$existing
         ErrorAction = 'Stop'
     }

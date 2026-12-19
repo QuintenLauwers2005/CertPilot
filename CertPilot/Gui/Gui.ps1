@@ -1982,7 +1982,8 @@ function Invoke-CPGuiNotificationTest {
             try {
                 Send-CPTeamsNotification -WebhookFile $WebhookFile -Title 'CertPilot: testmelding' -Style Good `
                     -Fact ([ordered]@{ 'Verstuurd vanaf' = [Environment]::MachineName; 'Door' = [Environment]::UserName }) `
-                    -Footer 'Vanuit het venster van CertPilot. Werkt dit, dan komen de meldingen van de geplande taak hier ook.'
+                    -Footer 'Vanuit het venster van CertPilot. Werkt dit, dan komen de meldingen van de geplande taak hier ook.' `
+                    -RetrySeconds @()
             }
             finally {
                 if ($temporary) {

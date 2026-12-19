@@ -36,6 +36,7 @@ Describe 'Invoke-CPAutoRenewal' {
         Mock Export-CPDashboard -ModuleName CertPilot { end { $script:steps.Add('dashboard'); [System.IO.FileInfo]'C:\rapporten\certpilot-dashboard.html' } }
         Mock Find-CPTlsEndpoint -ModuleName CertPilot { [PSCustomObject]@{ PSTypeName = 'CertPilot.TlsEndpoint'; ComputerName = 'nas.local'; Thumbprint = 'B' * 40 } }
         Mock Send-CPTeamsNotification -ModuleName CertPilot { $true }
+        Mock Wait-CPNetwork -ModuleName CertPilot { $true }
         Mock Get-CPCertificateInventory -ModuleName CertPilot { $script:inventoryCalls++; $script:status }
         Mock Test-CPCertificateExpiry -ModuleName CertPilot { process { $InputObject } }
         Mock Invoke-CPCertificateRenewal -ModuleName CertPilot {
@@ -138,6 +139,13 @@ Describe 'Invoke-CPAutoRenewal' {
             $other = Join-Path $TestDrive 'geen-account.xml'
             'tekst' | Export-Clixml -Path $other
             { Invoke-CPAutoRenewal -AccountFile $other } | Should -Throw -ExpectedMessage '*bevat geen account*'
+        }
+
+        It 'stopt met "Geen netwerk" als er na het wachten geen netwerk is, en noemt geen server onbereikbaar' {
+            Mock Wait-CPNetwork -ModuleName CertPilot { $false }
+            { Invoke-CPAutoRenewal -AccountFile $accountFile } | Should -Throw -ExpectedMessage 'Geen netwerk:*niets veranderd.'
+            Should -Invoke Get-CPCertificateInventory -ModuleName CertPilot -Times 0
+            Should -Invoke Write-CPLog -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Level -eq 'Error' -and $Message -like 'Automatische vernieuwing gestopt: Geen netwerk*' }
         }
 
         It 'stopt als de inventaris faalt, en logt de fout' {
