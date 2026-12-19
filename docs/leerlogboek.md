@@ -1469,6 +1469,94 @@ Naar aanleiding van een aanhoudend secure channel-probleem op WEB1 (vergelijkbaa
   - **Het herstel lukte pas na een herstart,** net als de eerste keer.
 - **Bron:** Mijn eigen testuitvoer, Claude Code.
 
+### Extra 10: gebruiksvriendelijk voor een nieuwe gebruiker
+
+- **Datum:** 18 november en 17 december 2026
+- **Waarom:** [in eigen woorden herschrijven] Wie CertPilot voor het eerst gebruikte, moest een psd1-bestand leren bewerken, wist bij "Access is denied" niet wat er ontbrak, en had zonder tweede server geen manier om het te proberen. Een deel van de functies (rapport, geplande taak, Teams) kon ook alleen via de console. [aanvullen: waarom je dit belangrijk vond]
+
+**Stap 1: het tabblad Instellingen en de knoppen bij het rapport (18 november)** [in eigen woorden herschrijven]
+
+Het venster kreeg een tabblad Instellingen: servers toevoegen en verwijderen (ook "Deze pc"), de verbinding per server testen met uitleg in gewone taal, de drempels en de mappen opslaan, het account kiezen, en de geplande taak maken, bijwerken of verwijderen. Zonder configuratiebestand opent het venster meteen op dit tabblad. Opslaan verandert alleen de waarden in het bestand: commentaar en de andere blokken blijven staan, en het nieuwe bestand wordt eerst gecontroleerd. Bij Inventaris kwam een knop "Rapport maken". Ik merkte dat die knop alleen het HTML-rapport opende, zodat het leek alsof er geen CSV was. Nu toont het venster een paneel met een knop voor het HTML-rapport, de CSV en de map.
+
+**Stap 2: meldingen in Teams vanuit het venster (17 december)** [in eigen woorden herschrijven]
+
+Op het tabblad Instellingen kwam een kaart "Meldingen in Teams": het webhookadres plakken in een vak dat de tekens niet toont, kiezen wanneer er een melding komt, een testmelding sturen, en aan- of uitzetten. Het adres komt in een apart bestand in `%LOCALAPPDATA%\CertPilot`; de configuratie krijgt alleen het pad.
+
+**Stap 3: zonder labo, met de eigen pc als server (17 december)** [in eigen woorden herschrijven]
+
+Staat `localhost` in de lijst, dan toont het paneel "Deze pc" of PowerShell als administrator draait, of remoting aanstaat en of IIS er staat, met een knop om remoting aan te zetten en een knop om het venster opnieuw als administrator te openen. De README kreeg een deel "Aan de slag zonder labo", met wat wel en niet werkt en hoe je de wijzigingen terugdraait.
+
+| Controle | Resultaat |
+|----------|-----------|
+| Verbinding testen, via het echte venster, voor stap 1 | WEB1 "OK"; localhost op mijn laptop "Fout": remoting staat niet aan |
+| Stap 1 in het labo: opslaan, eerste start, geplande taak | [aanvullen] |
+| Knoppen bij het rapport | [aanvullen: het paneel met HTML, CSV en map] |
+| Stap 2 in het labo: testmelding, aanzetten, uitzetten | [aanvullen: wat er in het kanaal en in `CertPilot.psd1` verscheen] |
+| Paneel "Deze pc" op mijn laptop (Windows 11 Home), voor stap 3 | Niet als administrator, remoting uit, geen IIS: alle drie juist |
+| Stap 3 op mijn laptop: remoting aanzetten, opnieuw openen als administrator, IIS, verbinding testen | [aanvullen] |
+| Unit-tests na stap 1 | 699 geslaagd, 0 mislukt, codedekking 95,7%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+| Unit-tests na stap 2 | 720 geslaagd, codedekking 95,4% |
+| Unit-tests na stap 3 | 750 geslaagd, codedekking 95,6% |
+
+- **Designkeuzes:** [in eigen woorden herschrijven]
+  - **Opslaan vervangt alleen de waarden in de tekst van het bestand,** met de parser van PowerShell. De configuratie opnieuw opbouwen zou het commentaar wissen.
+  - **Het webhookadres komt nooit in de configuratie, het log of het venster,** want wie het adres kent, kan in het kanaal posten. De testmelding gebruikt een tijdelijk bestand dat meteen verwijderd wordt.
+  - **De eigen pc gaat ook via remoting,** zoals een server. Zo is er één manier om een server aan te spreken, en werkt ook het installeren en terugdraaien lokaal.
+  - **"Remoting aanzetten" vraagt eerst een bevestiging die zegt wat er verandert,** ook `LocalAccountTokenFilterPolicy`. Daarna vraagt Windows zelf om toestemming.
+  - **Mail via Power Automate is niet ingebouwd.** [aanvullen: waarom niet, of wat je nakeek met je schoolaccount]
+- **Wat misliep:** [in eigen woorden herschrijven]
+  - **De knop "Rapport maken" opende alleen het HTML-rapport.** Dat merkte ik zelf; zie stap 1.
+  - **Bij het opnieuw openen als administrator gaat wat niet opgeslagen is verloren.** Het venster waarschuwt daarvoor in de vraag.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+### Correctie: de status van de geplande taak
+
+- **Datum:** 19 december 2026
+- **Aanleiding:** [in eigen woorden herschrijven] Het tabblad Instellingen toonde bij de laatste uitvoering "geslaagd", terwijl het log van 11 tot 17 december telkens "1 server(s) niet bereikbaar" meldde.
+
+[in eigen woorden herschrijven] De taak start PowerShell via `conhost.exe --headless`, zodat er geen venster verschijnt (extra 1). Een test op mijn laptop toonde dat `conhost.exe` de exitcode nooit doorgeeft, met en zonder `--headless`: Taakplanner krijgt altijd 0. Het tabblad Instellingen las die code. Nu leest het de samenvatting die `Invoke-CPAutoRenewal` op het einde in het log schrijft (nieuwe functie `Get-CPAutoRenewalOutcome`), en gebruikt het de code van Taakplanner alleen als die samenvatting ontbreekt.
+
+| Controle | Resultaat |
+|----------|-----------|
+| `conhost.exe` met `pwsh -Command exit 3`, met en zonder `--headless`, en met `cmd /c exit 3` | Telkens exitcode 0 |
+| Tabblad Instellingen voor de correctie | "geslaagd" |
+| Tabblad Instellingen na de correctie, met mijn echte logs | "19/12 16:14, niet alles gelukt: 0 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt, 1 server(s) niet bereikbaar: 192.168.56.20" |
+| Labtest met de VM's aan | [aanvullen] |
+| Unit-tests na de correctie | 761 geslaagd, 0 mislukt, codedekking 95,7%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:** [in eigen woorden herschrijven]
+  - **Het log als bron, niet Taakplanner.** De samenvatting staat er altijd, ook als de vernieuwing stopt ("gestopt: ...").
+  - **Geen `wscript.exe` met een VBScript** om de exitcode toch door te geven: VBScript wordt uit Windows gehaald.
+- **Bron:** Mijn eigen testuitvoer, Claude Code.
+
+### Correctie: geen meldingen in Teams op een laptop
+
+- **Datum:** 19 december 2026
+- **Aanleiding:** [in eigen woorden herschrijven] Mijn Teams-kanaal kreeg sinds donderdag 17 december geen nieuwe meldingen meer.
+
+[in eigen woorden herschrijven] Het log en de energiegebeurtenissen van Windows (Kernel-Power) toonden twee oorzaken. Op 18 december werkte de laptop de hele dag op batterij, en een taak van `New-ScheduledTaskSettingsSet` start standaard niet op batterij: er was die dag geen enkele uitvoering. Op 19 december ging om 16:14:37 de stekker erin, en de ingehaalde uitvoering startte een seconde later, net toen de laptop in slaapstand ging. Zonder netwerk was WEB1 "niet bereikbaar", en vond de melding de naam van de Teams-server niet. Drie aanpassingen: de taak start en loopt door op batterij; `Invoke-CPAutoRenewal` wacht eerst tot 2 minuten op een netwerk (`Wait-CPNetwork`) en stopt anders met "Geen netwerk"; en een Teams-melding wordt na een netwerkfout of 429/5xx nog twee keer geprobeerd, na 10 en 30 seconden.
+
+| Controle | Resultaat |
+|----------|-----------|
+| Log 17 december, 09:21 en 09:25 | Telkens "Teams-melding verstuurd: CertPilot: 1 server(s) niet bereikbaar" |
+| Log 18 december | Geen logbestand |
+| Log 19 december, 16:14 | "Teams-melding niet verstuurd: No such host is known." |
+| Instellingen van de taak | `DisallowStartIfOnBatteries` en `StopIfGoingOnBatteries` `True` |
+| Voeding (Kernel-Power 105) | 17/12 09:19 stekker in, net voor de uitvoering van 09:21; 18/12 geen stekker; 19/12 16:14:37 stekker in |
+| Slaapstand (Kernel-Power 42) | 19/12 16:14:38, op hetzelfde moment als de start van de taak |
+| Naam van de Teams-server na het ontwaken | Opzoeken lukte weer |
+| Geschiedenis van Taakplanner | Staat uit op mijn laptop; voor 18 december blijft het dus een afleiding |
+| Na "Taak bijwerken" en een ochtend op batterij | [aanvullen] |
+| Unit-tests na de correctie | 779 geslaagd, 0 mislukt, codedekking 95,7%, met Pester 5.7.1 en 6.2.0; PSScriptAnalyzer 0 meldingen |
+
+- **Designkeuzes:** [in eigen woorden herschrijven]
+  - **"Geen netwerk" in plaats van "server niet bereikbaar".** Het probleem ligt dan bij de pc zelf, en dat moet de melding ook zeggen.
+  - **Een 400 of 404 van Teams wordt niet herhaald,** want die gaat niet vanzelf over. De testmelding in het venster probeert maar één keer, voor een snel antwoord.
+- **Vaststellingen:** [in eigen woorden herschrijven]
+  - **De standaardinstellingen van Taakplanner zijn gemaakt voor een server.** Op een laptop met slaapstand en batterij gedraagt dezelfde taak zich anders.
+  - [aanvullen: wat je hieruit leerde]
+- **Bron:** Mijn eigen testuitvoer, de logboeken van Windows, Claude Code.
+
 ## Afwerking
 
 - **Datum:** 17 november 2026
