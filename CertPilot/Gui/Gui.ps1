@@ -1645,13 +1645,30 @@ function Get-CPGuiTaskStatus {
     $info = Get-ScheduledTaskInfo -TaskPath '\CertPilot\' -TaskName $TaskName -ErrorAction SilentlyContinue
     $last = 'nog niet uitgevoerd'
     if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 2000) {
-        $outcome = switch ([int64]$info.LastTaskResult) {
-            0 { 'geslaagd' }
-            1 { 'niet alles gelukt (zie het log)' }
-            2 { 'gestopt door een fout (zie het log)' }
-            267009 { 'loopt nu' }
-            267011 { 'nog niet uitgevoerd' }
-            default { 'code {0}' -f $info.LastTaskResult }
+        $code = [int64]$info.LastTaskResult
+        # Taakplanner krijgt via conhost.exe altijd 0 (zie Register-CPScheduledTask):
+        # het echte resultaat staat in de samenvatting in het log.
+        $run = $null
+        if ($code -notin 267009, 267011) {
+            try {
+                $run = Get-CPAutoRenewalOutcome -Since $info.LastRunTime
+            }
+            catch {
+                Write-Verbose ('Het log kon niet gelezen worden: {0}' -f $_.Exception.Message)
+            }
+        }
+        $outcome = if ($run -and $run.Stopped) { 'gestopt door een fout: {0}' -f $run.Detail }
+        elseif ($run -and $run.Success) { 'geslaagd ({0})' -f $run.Detail }
+        elseif ($run) { 'niet alles gelukt: {0}' -f $run.Detail }
+        else {
+            switch ($code) {
+                0 { 'geen samenvatting in het log gevonden; kijk het log van die dag na' }
+                1 { 'niet alles gelukt (zie het log)' }
+                2 { 'gestopt door een fout (zie het log)' }
+                267009 { 'loopt nu' }
+                267011 { 'nog niet uitgevoerd' }
+                default { 'code {0}' -f $info.LastTaskResult }
+            }
         }
         $last = '{0}, {1}' -f $info.LastRunTime.ToString('dd/MM HH:mm'), $outcome
     }

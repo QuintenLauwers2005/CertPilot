@@ -262,7 +262,7 @@ Start-ScheduledTask -TaskPath '\CertPilot\' -TaskName 'CertPilot vernieuwing'
 Unregister-CPScheduledTask
 ```
 
-De taak draait als de huidige gebruiker, alleen als die aangemeld is, zodat Windows geen wachtwoord moet bewaren. Een gemiste uitvoering wordt ingehaald bij de volgende aanmelding. De taak start PowerShell zonder venster; daardoor toont Taakplanner als "Laatste resultaat" altijd 0. Of de vernieuwing lukte, staat in het log, het dashboard en de Teams-melding.
+De taak draait als de huidige gebruiker, alleen als die aangemeld is, zodat Windows geen wachtwoord moet bewaren. Een gemiste uitvoering wordt ingehaald bij de volgende aanmelding. De taak start PowerShell zonder venster; daardoor toont Taakplanner als "Laatste resultaat" altijd 0. Of de vernieuwing lukte, staat in het log, het dashboard en de Teams-melding. Het tabblad Instellingen van het venster leest het resultaat daarom uit het log: bijvoorbeeld "niet alles gelukt: ..., 1 server(s) niet bereikbaar: WEB1".
 
 ## De functies
 

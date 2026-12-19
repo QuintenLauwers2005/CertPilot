@@ -366,7 +366,7 @@ Na het MVP bouwde ik acht extra's uit mijn voorstel. Elk extra had zijn eigen ke
 | Venster op het scherm | ja | ja | nee |
 | Exit code in Taakplanner | ja | ja | nee: altijd 0 |
 
-**Keuze:** de taak draait als de gebruiker, alleen als die aangemeld is, en start pwsh zonder venster via `conhost.exe --headless`. Dat de exit code wegvalt, vangen het log, het rapport, het dashboard en de Teams-melding op. In een echte omgeving zou een apart serviceaccount met een eigen accountbestand, Posh-ACME-account en vertrouwen in de CA de taak draaien. [in eigen woorden herschrijven]
+**Keuze:** de taak draait als de gebruiker, alleen als die aangemeld is, en start pwsh zonder venster via `conhost.exe --headless`. Dat de exit code wegvalt, vangen het log, het rapport, het dashboard en de Teams-melding op. Later bleek dat het tabblad Instellingen toch "geslaagd" toonde, omdat het de code van Taakplanner las, terwijl WEB1 van 11 tot 17 december onbereikbaar was. Het tabblad leest daarom nu de samenvatting die `Invoke-CPAutoRenewal` op het einde in het log schrijft (`Get-CPAutoRenewalOutcome`), en gebruikt de code van Taakplanner alleen als die samenvatting ontbreekt. Een exe zonder console die de code wel doorgeeft (zoals `wscript.exe` met een VBScript) heb ik niet gekozen: VBScript wordt uit Windows gehaald. In een echte omgeving zou een apart serviceaccount met een eigen accountbestand, Posh-ACME-account en vertrouwen in de CA de taak draaien. [in eigen woorden herschrijven]
 
 **Logboek:** "Extra 1: een geplande taak", "Extra 6", stap 3.
 

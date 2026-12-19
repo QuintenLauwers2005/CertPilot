@@ -24,7 +24,8 @@ function Register-CPScheduledTask {
           2  gestopt, bijvoorbeeld door een ontbrekend accountbestand
         conhost.exe geeft die code niet door: "Laatste resultaat" in Taakplanner is
         altijd 0. Of de vernieuwing lukte, staat in het log, in het rapport en in de
-        Teams-melding.
+        Teams-melding. Het tabblad Instellingen van Start-CPGui leest het resultaat
+        daarom uit de samenvatting in het log, en niet uit Taakplanner.
 
     .PARAMETER AccountFile
         Een bestand met het account, gemaakt met Get-Credential | Export-Clixml door

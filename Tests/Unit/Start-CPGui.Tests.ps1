@@ -817,6 +817,7 @@ Describe 'Get-CPGuiTaskStatus' {
         $script:info = [PSCustomObject]@{ LastRunTime = [datetime]'2026-11-18 07:00:12'; LastTaskResult = 0 }
         Mock Get-ScheduledTask -ModuleName CertPilot { $script:task }
         Mock Get-ScheduledTaskInfo -ModuleName CertPilot { $script:info }
+        Mock Get-CPAutoRenewalOutcome -ModuleName CertPilot { }
     }
 
     It 'zegt dat er geen taak is' {
@@ -827,7 +828,7 @@ Describe 'Get-CPGuiTaskStatus' {
     }
 
     It 'beschrijft de taak, het uur en de laatste uitvoering: <Name>' -ForEach @(
-        @{ Name = 'geslaagd'; Result = 0; Expected = 'De taak bestaat: elke dag om 07:00. Laatste uitvoering: 18/11 07:00, geslaagd.' }
+        @{ Name = 'code 0 zonder samenvatting in het log'; Result = 0; Expected = 'De taak bestaat: elke dag om 07:00. Laatste uitvoering: 18/11 07:00, geen samenvatting in het log gevonden; kijk het log van die dag na.' }
         @{ Name = 'niet alles gelukt'; Result = 1; Expected = '*18/11 07:00, niet alles gelukt (zie het log).' }
         @{ Name = 'gestopt'; Result = 2; Expected = '*gestopt door een fout (zie het log).' }
         @{ Name = 'een andere code'; Result = 2147942402; Expected = '*code 2147942402.' }
@@ -838,6 +839,32 @@ Describe 'Get-CPGuiTaskStatus' {
         $status.At | Should -Be '07:00'
         $status.Text | Should -BeLike $Expected
         Should -Invoke Get-ScheduledTask -ModuleName CertPilot -ParameterFilter { $TaskPath -eq '\CertPilot\' -and $TaskName -eq 'CertPilot vernieuwing' }
+    }
+
+    It 'leest het resultaat uit het log, ook als Taakplanner 0 zegt: <Name>' -ForEach @(
+        @{ Name = 'gelukt'; Run = @{ Success = $true; Stopped = $false; Detail = '15 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt' }
+            Expected = '*18/11 07:00, geslaagd (15 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt).' }
+        @{ Name = 'onbereikbaar'; Run = @{ Success = $false; Stopped = $false; Detail = '0 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt, 1 server(s) niet bereikbaar: WEB1' }
+            Expected = '*18/11 07:00, niet alles gelukt: 0 certificaten, 0 te vernieuwen, 0 geinstalleerd, 0 mislukt, 1 server(s) niet bereikbaar: WEB1.' }
+        @{ Name = 'gestopt'; Run = @{ Success = $false; Stopped = $true; Detail = 'Accountbestand niet gevonden' }
+            Expected = '*18/11 07:00, gestopt door een fout: Accountbestand niet gevonden.' }
+    ) {
+        $script:run = [PSCustomObject]$Run
+        Mock Get-CPAutoRenewalOutcome -ModuleName CertPilot { $script:run }
+        (InModuleScope CertPilot { Get-CPGuiTaskStatus }).Text | Should -BeLike $Expected
+        Should -Invoke Get-CPAutoRenewalOutcome -ModuleName CertPilot -Times 1 -Exactly -ParameterFilter { $Since -eq [datetime]'2026-11-18 07:00:12' }
+    }
+
+    It 'kijkt niet in het log als de taak nu loopt' {
+        $script:info.LastTaskResult = 267009
+        (InModuleScope CertPilot { Get-CPGuiTaskStatus }).Text | Should -BeLike '*18/11 07:00, loopt nu.'
+        Should -Invoke Get-CPAutoRenewalOutcome -ModuleName CertPilot -Times 0 -Exactly
+    }
+
+    It 'valt terug op de code als het log niet te lezen is' {
+        Mock Get-CPAutoRenewalOutcome -ModuleName CertPilot { throw 'geen toegang' }
+        $script:info.LastTaskResult = 1
+        (InModuleScope CertPilot { Get-CPGuiTaskStatus }).Text | Should -BeLike '*niet alles gelukt (zie het log).'
     }
 
     It 'zegt het als de taak nog nooit liep, of uit staat' {
